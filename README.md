@@ -63,8 +63,8 @@ to Claude Code. For Claude Code there is also a plugin, with the connector and a
 /plugin install proxmox-controller --marketplace themechanic-dev/claude-proxmox-controller
 ```
 
-No Proxmox server yet? `proxmox-controller --demo` starts two pretend hosts, already set up for Claude: try every
-tool on them. Claude is told they are pretend, and nothing reaches a network or a server.
+No Proxmox server yet? **Try the Demo** on the app's first page (or `proxmox-controller --demo`) starts two pretend
+hosts, already set up for Claude: try every tool on them. Claude is told they are pretend, and nothing reaches a network or a server.
 
 The switches govern Claude as it works through this app. A program that runs as you on your computer (Claude Code
 with a shell of its own, too) is outside them: it can read the app's files — the hosts' API tokens and the app's SSH

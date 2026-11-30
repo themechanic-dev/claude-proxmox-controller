@@ -4363,6 +4363,25 @@ class HostDialogTest(UiCase):
 
 
 class MainWindowTest(UiCase):
+    def test_try_the_demo_from_the_first_page(self):
+        # without a host, the first page starts the demo: only --demo on a command line before (01/12)
+        from PySide6.QtCore import QProcess
+        win = MainWindow([], DemoPve)
+        win.show()
+        self.addCleanup(win.close)
+        self.assertTrue(win.connector.listening)
+        started = []
+        with mock.patch.object(QProcess, "startDetached",
+                               side_effect=lambda program, args: started.append((program, args)) or True):
+            win.demo_btn.click()
+        self.assertEqual(started[0][0], sys.executable)
+        self.assertEqual(started[0][1][-1], "--demo")
+        self.assertTrue(started[0][1][-2].endswith(os.path.join("bin", "launch.py")))  # (the source tree's)
+        self.assertFalse(win.isVisible())  # this one closes: the demo answers Claude in its place
+        self.assertFalse(win.connector.server.path.exists() if hasattr(win.connector.server, "path") else False)
+        with mock.patch.object(main_window.sys, "frozen", True, create=True):
+            self.assertEqual(main_window.demo_command(), (sys.executable, ["--demo"]))  # the installed program
+
     def menu_texts(self, win):
         win._fill_menu()
         return [a.text() for a in win.menu.actions() if not a.isSeparator()]

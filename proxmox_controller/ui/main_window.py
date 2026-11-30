@@ -4,6 +4,7 @@ with more than one, the ☰ menu (top right) switches between them."""
 from __future__ import annotations
 
 import copy
+import sys
 from typing import Callable
 
 from PySide6.QtCore import QPointF, Qt, QTimer
@@ -19,7 +20,7 @@ from .host_dialog import HostDialog
 from .host_view import HostView
 from .settings import SettingsDialog
 from .update_window import UpdateDialog, UpdateTab, short_version
-from .widgets import button, card, confirm, dot_icon, label
+from .widgets import button, card, confirm, dot_icon, error, label
 from .worker import Runner
 
 PING_EVERY_MS = 30_000
@@ -49,6 +50,14 @@ class MenuButton(QToolButton):
         for dy in (-5, 0, 5):
             p.drawLine(QPointF(cx - 7, cy + dy), QPointF(cx + 7, cy + dy))
         p.end()
+
+
+def demo_command() -> tuple[str, list[str]]:
+    """This program with --demo: the installed one (Windows' app, Linux's package), or the source tree's launcher."""
+    if getattr(sys, "frozen", False):
+        return sys.executable, ["--demo"]
+    from ..core.claude_connect import ROOT
+    return sys.executable, ["-I", str(ROOT / "bin" / "launch.py"), "--demo"]
 
 
 class MainWindow(QMainWindow):
@@ -142,7 +151,16 @@ class MainWindow(QMainWindow):
                          "the token in the Proxmox web interface.", "dim", wrap=True))
         add = button("Add Host…", "suggested")
         add.clicked.connect(lambda: self.add_host())
-        box.layout().addWidget(add, 0, Qt.AlignmentFlag.AlignLeft)
+        demo = button("Try the Demo", tooltip="Two pretend hosts with guests, backups and tasks: nothing reaches a "
+                                              "network or a server. Claude can try its tools on them too.")
+        demo.clicked.connect(self.start_demo)
+        self.demo_btn = demo
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        buttons.addWidget(add)
+        buttons.addWidget(demo)
+        buttons.addStretch(1)
+        box.layout().addLayout(buttons)
         box.setMaximumWidth(560)
         # centred by a row, not by AlignHCenter: aligned, its height was reckoned for the page's width and the card
         # then made narrower, cutting its words off (Windows 11 and Ubuntu, 26/10); a row reckons it at its width
@@ -269,6 +287,19 @@ class MainWindow(QMainWindow):
             pve = self.make_client(h)
             self.runner.run(lambda pve=pve: pve.version(),
                             lambda _r, err, hid=h.id: self._set_state(hid, "offline" if err else "online"))
+
+    def start_demo(self) -> None:
+        """The same program again, in demo mode, and this window closes — the demo then answers Claude in its place.
+        Without it the demo was only `--demo` on a command line: hard to find on Windows, for anyone trying the app
+        without a server, Anthropic's directory reviewers among them (01/12)."""
+        from PySide6.QtCore import QProcess
+        program, args = demo_command()
+        self.connector.stop()  # (its socket free before the demo starts its own)
+        if not QProcess.startDetached(program, args):
+            self.connector.start()
+            error(self, "Demo", "The demo could not be started.")
+            return
+        self.close()
 
     def _demo_claude_access(self) -> None:
         """The demo with Claude: turned on, with access set up on each pretend host, so Claude can try every tool on
