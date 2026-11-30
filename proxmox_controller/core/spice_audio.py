@@ -177,20 +177,25 @@ class SpiceAudio:
         self.ended = ""
 
     def start(self) -> None:
-        sock = self.opener(self.cfg, self.timeout)
-        link(sock, str(self.cfg["password"]), 0, CHANNEL_MAIN)
-        self.main = Channel(sock)
-        deadline = time.monotonic() + self.timeout
-        while not self.session:
-            if time.monotonic() > deadline:
-                raise SpiceError("The SPICE server did not start the session.")
-            kind, payload = self.main.receive()
-            if kind == MSG_MAIN_INIT:
-                self.session = struct.unpack_from("<I", payload)[0]
-        self.main.send(MSGC_MAIN_ATTACH_CHANNELS)
-        sock = self.opener(self.cfg, self.timeout)
-        link(sock, str(self.cfg["password"]), self.session, CHANNEL_PLAYBACK)  # no Opus: plain PCM
-        self.playback = Channel(sock)
+        """Links the main and the playback channel. If either fails (a refused ticket…), what was opened is closed
+        again before the error goes on: the recorder then goes on without sound and never calls stop()."""
+        try:
+            self.main = Channel(self.opener(self.cfg, self.timeout))
+            link(self.main.sock, str(self.cfg["password"]), 0, CHANNEL_MAIN)
+            deadline = time.monotonic() + self.timeout
+            while not self.session:
+                if time.monotonic() > deadline:
+                    raise SpiceError("The SPICE server did not start the session.")
+                kind, payload = self.main.receive()
+                if kind == MSG_MAIN_INIT:
+                    self.session = struct.unpack_from("<I", payload)[0]
+            self.main.send(MSGC_MAIN_ATTACH_CHANNELS)
+            self.playback = Channel(self.opener(self.cfg, self.timeout))
+            link(self.playback.sock, str(self.cfg["password"]), self.session, CHANNEL_PLAYBACK)  # no Opus: plain PCM
+        except BaseException:
+            self.stop()
+            self.main = self.playback = None
+            raise
         for ch in (self.main, self.playback):
             ch.sock.settimeout(None)
         threading.Thread(target=self._read_main, daemon=True, name="spice-main").start()

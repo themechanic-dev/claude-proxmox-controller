@@ -1690,6 +1690,40 @@ class SetupDiscViewTest(UiCase):
         self.assertEqual(watched, [202])
         self.assertTrue(any("Continue with autoinstall?" in n for n in self.notes))
 
+    def test_question_answered_when_a_vm_made_without_starting_is_seen_running(self):
+        """01/12 (VM 332): a VM made to install itself without being started, then started with Start, Bulk Start or
+        in Proxmox's own web page — the page watches for its installer's question once it sees it running, once.
+        Started long before, it only says so."""
+        pve = DemoPve(DEMO_HOSTS[0])
+        for vmid in (161, 162):
+            pve.create_vm("pve", {"vmid": vmid, "name": f"win{vmid}", "scsi0": "local-lvm:8"})
+        discs = [setupdisc.entry("demo-pve", "pve", v, f"local:iso/pvc-setup-{v}-abcdef.iso", "ide3", True,
+                                 kind="windows", booted=False) for v in (161, 162)]
+        prefs = {"setup_discs": discs}
+        watched = []
+
+        def refreshed(view):
+            # nothing in flight first (a tidying still running would make the next step skip it: no sign to wait for)
+            self.assertTrue(wait_until(lambda: not view.inflight and not view.discs_inflight))
+            view.discs_at = 0.0
+            view.refresh()
+            # (the discs are tidied in the same step, just before: once that ran, the watching was decided)
+            self.assertTrue(wait_until(lambda: view.discs_at and not view.discs_inflight))
+
+        with mock.patch.object(setupdisc, "answer_boot_prompt", lambda p, node, vmid: watched.append(vmid) or True):
+            view = self.loaded_view(prefs=prefs)
+            refreshed(view)
+            self.assertEqual((watched, [d["booted"] for d in discs]), ([], [False, False]))  # stopped: not yet
+            self.cluster().guests[161].update(status="running", uptime=20)
+            self.cluster().guests[162].update(status="running")  # (the pretend host's uptime: 2 hours)
+            refreshed(view)
+            self.assertTrue(wait_until(lambda: any("VM 161: Enter pressed" in n for n in self.notes)))
+            refreshed(view)  # seen running again: not watched twice
+        self.assertEqual(watched, [161])
+        self.assertEqual([d["booted"] for d in discs], [True, True])
+        self.assertTrue(any("VM 162 was started a while ago" in n for n in self.notes))
+        self.assertTrue(self.saved_prefs)
+
 
 class VmDialogTest(UiCase):
     def client(self):
@@ -1858,6 +1892,36 @@ class VmDialogTest(UiCase):
         self.assertFalse([again.iso.itemData(i) for i in range(again.iso.count())
                           if "pvc-setup" in again.iso.itemData(i)])
         again.close()
+
+    def test_windows_made_without_starting_or_its_start_failing(self):
+        """01/12: the disc is kept with its first start still to come (the app answers the installer's question then)
+        — and kept too when the start itself failed: it holds the password, and is taken away later all the same."""
+        self.client()
+        self.cluster().isos += ["local:iso/Win11_25H2_Greek_x64.iso", "local:iso/virtio-win.iso"]
+        for start in (False, True):
+            kept = []
+            dlg = vm_dialog.CreateVmDialog(None, self.client, self.runner, ["pve"], remember=kept.append)
+            self.assertTrue(wait_until(lambda: dlg.isEnabled() and dlg.iso.count()))
+            dlg.profile.setCurrentIndex(dlg.profile.findData("win11"))
+            dlg.iso.setCurrentIndex(dlg.iso.findData("local:iso/Win11_25H2_Greek_x64.iso"))
+            dlg.name.setText(f"win-{'fails' if start else 'later'}")
+            dlg.password.setText("Pw-1")
+            dlg.password2.setText("Pw-1")
+            dlg.start.setChecked(start)
+            if not start:
+                dlg.create()
+                self.assertTrue(wait_until(lambda: dlg.result() == dlg.DialogCode.Accepted))
+                self.assertIn("the app presses Enter", dlg.done_text)
+            else:
+                with mock.patch.object(DemoPve, "guest_action", side_effect=PveError("start failed")):
+                    errors = len(self.errors)
+                    dlg.create()
+                    self.assertTrue(wait_until(lambda: len(self.errors) > errors))
+                self.assertIn("start failed", self.errors[-1][1])
+            self.assertIsNone(dlg.boot_keys)  # nothing to watch for now
+            self.assertEqual(len(kept), 1)
+            self.assertEqual((kept[0]["kind"], kept[0]["booted"]), ("windows", False))
+            dlg.close()
 
     def test_windows_never_installs_from_the_virtio_disc(self):
         """The user's test, 24/10: the VirtIO disc landed in ISO image (the list right above VirtIO drivers) and the VM

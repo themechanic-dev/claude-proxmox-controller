@@ -158,6 +158,7 @@ class CreateVmDialog(_Busy, QDialog):
         # "Continue with autoinstall?" (boot_kind "windows" | "ubuntu")
         self.boot_keys: tuple[str, int] | None = None
         self.boot_kind = ""
+        self.made_disc: dict | None = None  # the setup disc of a VM made — kept even when its start then failed
         self.host_net: dict = {}  # the host's own network (core/staticnet.host_network)
         self.iso_storages: list[str] = []
         self.import_storages: list[str] = []
@@ -898,6 +899,7 @@ class CreateVmDialog(_Busy, QDialog):
         vmid, name = self.vmid.value(), self.name.text().strip()
         say = self.steps.said.emit  # (from the job's thread: shown on the status line)
         self.done_text = f"Created VM {vmid} ({name}) — open its Console to install the operating system"
+        self.made_disc = None
         if self.windows_setup():
             job = self._windows_job(pve, node, vmid, name)
         elif self.linux_setup():
@@ -932,6 +934,9 @@ class CreateVmDialog(_Busy, QDialog):
 
         def finished(result, err):
             if err is not None:
+                if self.made_disc is not None:  # the VM is there, with its disc (it holds the password): taken
+                    self.remember(self.made_disc)  # away later all the same — the start was what failed
+                    self.made_disc = None
                 self.idle()
                 error(self, "New VM", str(err))
                 return
@@ -959,8 +964,8 @@ class CreateVmDialog(_Busy, QDialog):
                     "guest_tools": agent}
         storage = setupdisc.storage_of(self.iso.currentData())
         self.done_text = (f"Created VM {vmid} ({name}) — Windows installs itself" +
-                          (": watch it in its Console" if start else ": start it, and press a key in its Console "
-                           "at “Press any key to boot from CD”"))
+                          (": watch it in its Console" if start else ": start it, and the app presses Enter at "
+                           "“Press any key to boot from CD” itself"))
 
         say = self.steps.said.emit
 
@@ -977,10 +982,12 @@ class CreateVmDialog(_Busy, QDialog):
             except Exception:
                 setupdisc.delete(pve, node, volid)
                 raise
-            disc = setupdisc.entry("", node, vmid, volid, drive, virtio and agent)
+            disc = self.made_disc = setupdisc.entry("", node, vmid, volid, drive, virtio and agent, kind="windows",
+                                                    booted=False)
             if start:
                 say("Starting it…")
                 pve.wait_task(node, pve.guest_action(node, "qemu", vmid, "start"), timeout=300, poll=POLL_S)
+                disc["booted"] = True  # (the main window watches for the question: see finished)
             return disc, start
 
         return job
@@ -994,8 +1001,8 @@ class CreateVmDialog(_Busy, QDialog):
                     "ssh_keys": [self.ssh_key.text().strip()], "static": self.static_settings()}
         storage = self.iso_storages[0]
         self.done_text = (f"Created VM {vmid} ({name}) — Ubuntu Server installs itself (about 15 minutes)" +
-                          (": watch it in its Console" if start else ": start it, and type yes at “Continue with "
-                           "autoinstall?” in its Console"))
+                          (": watch it in its Console" if start else ": start it, and the app types yes at "
+                           "“Continue with autoinstall?” itself"))
 
         say = self.steps.said.emit
 
@@ -1013,10 +1020,11 @@ class CreateVmDialog(_Busy, QDialog):
             except Exception:
                 setupdisc.delete(pve, node, volid)
                 raise
-            disc = setupdisc.entry("", node, vmid, volid, drive, True)
+            disc = self.made_disc = setupdisc.entry("", node, vmid, volid, drive, True, kind="ubuntu", booted=False)
             if start:
                 say("Starting it…")
                 pve.wait_task(node, pve.guest_action(node, "qemu", vmid, "start"), timeout=300, poll=POLL_S)
+                disc["booted"] = True
             return disc, start
 
         return job
@@ -1059,6 +1067,7 @@ class CreateVmDialog(_Busy, QDialog):
             except Exception:
                 setupdisc.delete(pve, node, volid)
                 raise
+            self.made_disc = disc
             if disk > 3:  # the image's own disk is ~3.5 GB
                 say(f"Growing its disk to {disk} GB…")
                 pve.put(f"/nodes/{q(node)}/qemu/{int(vmid)}/resize", disk="scsi0", size=f"{disk}G")

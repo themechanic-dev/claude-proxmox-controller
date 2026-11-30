@@ -383,7 +383,9 @@ class Connector(QObject):
             ctx = Context(host=host, pve=self.make_client(info["claude"]), admin=self.make_client(host),
                           **({"wake": lambda mac, broadcast: None} if self.win.demo else {}),  # (no packet sent)
                           kinds=not_off(info["switches"]),  # (before the words: they say what will be done)
-                          remember=lambda disc: self.on_gui(lambda: self.win.remember_setup_disc(disc)))
+                          remember=lambda disc: self.on_gui(lambda: self.win.remember_setup_disc(disc)),
+                          awaiting=lambda vmid: self.on_gui(lambda: self.win.awaiting_start(host.id, vmid)),
+                          booted=lambda vmid, on: self.on_gui(lambda: self.win.mark_booted(host.id, vmid, on)))
             if info["state"] == OFF:  # refused — but the log says what was tried, in words, when it can
                 try:
                     entry["what"] = tool.words(ctx, args)[0] if tool.words else ""

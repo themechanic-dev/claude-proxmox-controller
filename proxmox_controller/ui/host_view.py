@@ -545,6 +545,7 @@ class HostView(QWidget):
         self.stack.setCurrentIndex(1)
         self._refresh_details()
         self._tidy_setup_discs()
+        self._watch_first_starts()
 
     def _show_numbers(self, data) -> None:
         sts = list(data["status"].values())
@@ -1147,9 +1148,16 @@ class HostView(QWidget):
         if dlg.created:
             self.notify(dlg.done_text)
             self.details_at = 0.0
-        if dlg.boot_keys and dlg.boot_kind == "ubuntu":  # the installer asks "Continue with autoinstall?"
-            node, vmid = dlg.boot_keys
-            pve = self.client()
+        if dlg.boot_keys:  # the installer's question at the start: answered here, not in the window
+            self._watch_first_question(*dlg.boot_keys, "ubuntu" if dlg.boot_kind == "ubuntu" else "windows")
+        self.refresh()
+
+    def _watch_first_question(self, node: str, vmid: int, kind: str) -> None:
+        """Watches a VM that has just started for its installer's question and answers it (setupdisc.FIRST_QUESTIONS):
+        Windows' "Press any key to boot from CD or DVD" (it waits only seconds) or Ubuntu's "Continue with
+        autoinstall?"."""
+        pve = self.client()
+        if kind == "ubuntu":
             self.notify(f"VM {vmid}: watching its screen for the installer's “Continue with autoinstall?”…")
             self.runner.run(lambda: autoinstall.answer_question(pve, node, vmid),
                             lambda answered, err: self.notify(
@@ -1157,17 +1165,34 @@ class HostView(QWidget):
                                 if answered and err is None else
                                 f"VM {vmid}: the installer's question was not seen" + (f" ({err})" if err else "") +
                                 " — if its Console shows “Continue with autoinstall? (yes|no)”, type yes there"))
-        elif dlg.boot_keys:  # Windows' installer disc asks for a key before it boots: answered here, not in the window
-            node, vmid = dlg.boot_keys
-            pve = self.client()
-            self.notify(f"VM {vmid}: watching its screen for “Press any key to boot from CD or DVD”…")
-            self.runner.run(lambda: setupdisc.answer_boot_prompt(pve, node, vmid),
-                            lambda answered, err: self.notify(
-                                f"VM {vmid}: Enter pressed at the installer's question — Windows Setup runs by itself "
-                                "now" if answered and err is None else
-                                f"VM {vmid}: the installer's question was not seen" + (f" ({err})" if err else "") +
-                                " — if its Console shows “Press any key to boot from CD or DVD”, press a key there"))
-        self.refresh()
+            return
+        self.notify(f"VM {vmid}: watching its screen for “Press any key to boot from CD or DVD”…")
+        self.runner.run(lambda: setupdisc.answer_boot_prompt(pve, node, vmid),
+                        lambda answered, err: self.notify(
+                            f"VM {vmid}: Enter pressed at the installer's question — Windows Setup runs by itself "
+                            "now" if answered and err is None else
+                            f"VM {vmid}: the installer's question was not seen" + (f" ({err})" if err else "") +
+                            " — if its Console shows “Press any key to boot from CD or DVD”, press a key there"))
+
+    def _watch_first_starts(self) -> None:
+        """A VM made to install itself without being started, seen running — started with Start, Bulk Start, or in
+        Proxmox's own web page: its installer's question is watched for now, once (01/12: nobody answered it, and
+        Windows went on to the network boot). Claude's guest_power start marks it itself, before the start."""
+        discs = self.prefs.get("setup_discs") or []
+        for g in self.guests:
+            if g.get("type") != "qemu" or g.get("status") != "running":
+                continue
+            e = setupdisc.awaiting_start(discs, self.host.id, g["vmid"])
+            if e is None:
+                continue
+            setupdisc.mark_booted(discs, self.host.id, g["vmid"])
+            if self.on_prefs_changed:
+                self.on_prefs_changed()
+            if int(g.get("uptime") or 0) > setupdisc.first_question_wait(e["kind"]):
+                self.notify(f"VM {g['vmid']} was started a while ago, without the app watching for its installer's "
+                            "question — if its Console still waits at it, answer it there")
+                continue
+            self._watch_first_question(g["node"], g["vmid"], e["kind"])
 
     # -- setup discs of new VMs --------------------------------------------------------------------
 

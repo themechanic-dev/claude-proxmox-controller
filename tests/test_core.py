@@ -1808,6 +1808,71 @@ class ConnectorToolsTest(unittest.TestCase):
                 self.run_with("create_vm", secret="pw", **a)
             self.assertIn(words, str(caught.exception))
 
+    def first_start_ctx(self, discs):
+        """A context whose app keeps `discs` (the settings' setup_discs) — the first starts the connector asks it."""
+        ctx = self.ctx()
+        ctx.awaiting = lambda v: (setupdisc.awaiting_start(discs, "demo-pve", v) or {}).get("kind", "")
+        ctx.booted = lambda v, on: setupdisc.mark_booted(discs, "demo-pve", v, on)
+        return ctx
+
+    def test_question_answered_at_the_first_start_of_a_vm_made_without_it(self):
+        """01/12, VM 332: made with start false and started later, nobody pressed a key at Windows' "Press any key to
+        boot from CD or DVD" — it went on to the network boot. Now the app answers it at the first start, whoever
+        starts it (here Claude; the app's own page: SetupDiscViewTest)."""
+        iso, virtio = "local:iso/Win11_25H2_English_x64.iso", "local:iso/virtio-win.iso"
+        self.cluster.isos += [iso, virtio]
+        out, kept = self.run_with("create_vm", secret="pw-later", host="demo-pve", name="win-later", iso=iso,
+                                  profile="win11", virtio_iso=virtio, windows_user="nikos", start=False, reason="r")
+        vmid = out["vmid"]
+        self.assertEqual((kept[0]["kind"], kept[0]["booted"]), ("windows", False))
+        self.assertIn("when it is started", out["boot_key"])
+        self.assertEqual(self.status(vmid), "stopped")
+        tool = connector_tools.TOOLS["guest_power"]
+        start = connector_tools.check(tool, dict(host="demo-pve", vmid=vmid, action="start", reason="r"))
+        _, lines = tool.words(self.first_start_ctx(kept), start)
+        self.assertIn("starts for the first time: the app itself presses Enter at the installer's 'Press any key",
+                      " ".join(lines))
+        watched = []
+        with mock.patch.object(setupdisc, "answer_boot_prompt", lambda pve, node, v: watched.append(v)):
+            out = tool.run(self.first_start_ctx(kept), start)
+            for t in [t for t in threading.enumerate() if t.name.startswith("boot-prompt-")]:
+                t.join(5)
+        self.assertEqual((watched, self.status(vmid), kept[0]["booted"]), ([vmid], "running", True))
+        self.assertIn("watches its screen and presses Enter", out["installer_question"])
+        # the next start is an ordinary one (Windows is on its disk by then)
+        self.run_tool("guest_power", host="demo-pve", vmid=vmid, action="stop", reason="r")
+        _, lines = tool.words(self.first_start_ctx(kept), start)
+        self.assertNotIn("first time", " ".join(lines))
+        out = tool.run(self.first_start_ctx(kept), start)
+        self.assertNotIn("installer_question", out)
+        self.assertEqual(watched, [vmid])
+
+    def test_a_failed_first_start_stays_the_first_and_bulk_start_answers_it(self):
+        iso = "local:iso/ubuntu-24.04.1-live-server-amd64.iso"
+        out, kept = self.run_with("create_vm", secret="Srv-Pass-5", host="demo-pve", name="srv-later", iso=iso,
+                                  profile="linux", linux_user="nikos", start=False, reason="r")
+        vmid = out["vmid"]
+        self.assertEqual((kept[0]["kind"], kept[0]["booted"]), ("ubuntu", False))
+        self.assertIn("types yes", out["question"])
+        ctx = self.first_start_ctx(kept)
+        tool = connector_tools.TOOLS["guest_power"]
+        with mock.patch.object(ctx.pve, "guest_action", side_effect=PveError("VM is locked (create)")):
+            with self.assertRaises(PveError):
+                tool.run(ctx, connector_tools.check(tool, dict(host="demo-pve", vmid=vmid, action="start",
+                                                               reason="r")))
+        self.assertFalse(kept[0]["booted"])  # taken back: the next start is still the first
+        bulk = connector_tools.TOOLS["bulk_power"]
+        args = connector_tools.check(bulk, dict(host="demo-pve", vmids=[vmid], action="start", reason="r"))
+        _, lines = bulk.words(self.first_start_ctx(kept), args)
+        self.assertIn(f"VM {vmid} was made to install itself", " ".join(lines))
+        watched = []
+        with mock.patch.object(autoinstall, "answer_question", lambda pve, node, v: watched.append(v)):
+            out = bulk.run(self.first_start_ctx(kept), args)
+            for t in [t for t in threading.enumerate() if t.name.startswith("autoinstall-")]:
+                t.join(5)
+        self.assertEqual((watched, kept[0]["booted"]), ([vmid], True))
+        self.assertIn("types yes", out[0]["installer_questions"][str(vmid)])
+
     def test_desktop_with_remote_desktop(self):
         image = self.run_tool("get_cloud_image", host="demo-pve", release="24.04", reason="r")["image"]
         args = dict(host="demo-pve", name="desk", image=image, edition="desktop", remote_desktop=True,
@@ -3972,17 +4037,17 @@ class WinSetupTest(unittest.TestCase):
                         return c
         return None
 
-    def test_windows_10_gets_its_generic_key(self):
-        # 28/11: Windows 10 22H2's Setup stopped at "Windows cannot read the <ProductKey> setting" — no key in it
-        _, root = self.xml(edition="Windows 10 Pro")
-        setup = self.component(root, "windowsPE", "Microsoft-Windows-Setup")
-        key = setup.find("u:UserData/u:ProductKey/u:Key", self.NS)
-        self.assertEqual(key.text, "VK7JG-NPHTM-C97JM-9MPGT-3V66T")  # installs the edition, does not activate it
-        self.assertEqual(setup.find("u:UserData/u:ProductKey/u:WillShowUI", self.NS).text, "OnError")
-        _, root = self.xml(edition="Windows 11 Pro")  # Windows 11: as before (it takes no key)
-        setup = self.component(root, "windowsPE", "Microsoft-Windows-Setup")
-        self.assertIsNone(setup.find("u:UserData/u:ProductKey/u:Key", self.NS))
-        self.assertEqual(winsetup.product_key("Windows 10 Home").count("YTMG3-N6DKC-DKB77-7M9GH-8HVX7"), 1)
+    def test_no_key_in_the_answer_file_windows_10_neither(self):
+        # 28/11: Windows 10 22H2's Setup stopped at "Windows cannot read the <ProductKey> setting" (the setting
+        # without a key, which Windows 11 takes) — and the user wants no key in it (24/10), not even Microsoft's
+        # generic one: for Windows 10 the setting is left out, and Setup's product key page is answered on screen
+        for edition, kept in (("Windows 10 Pro", False), ("Windows 10 Home", False), ("Windows 11 Pro", True)):
+            text, root = self.xml(edition=edition)
+            setup = self.component(root, "windowsPE", "Microsoft-Windows-Setup")
+            self.assertIsNone(setup.find("u:UserData/u:ProductKey/u:Key", self.NS))
+            self.assertEqual(setup.find("u:UserData/u:ProductKey", self.NS) is not None, kept, edition)
+            self.assertEqual(setup.find("u:UserData/u:AcceptEula", self.NS).text, "true")
+            self.assertNotRegex(text, r"[0-9A-Z]{5}-[0-9A-Z]{5}-[0-9A-Z]{5}-[0-9A-Z]{5}-[0-9A-Z]{5}")
 
     def test_answer_file(self):
         text, root = self.xml(remote_desktop=True, dark=True)
@@ -4400,6 +4465,42 @@ class StaticNetTest(unittest.TestCase):
 
 
 class SetupDiscTest(unittest.TestCase):
+    def test_first_start_entries(self):
+        new = setupdisc.entry("h", "pve", 170, "local:iso/pvc-setup-170-aaaaaa.iso", "ide3", True, kind="windows",
+                              booted=False)
+        old = {k: v for k, v in setupdisc.entry("h", "pve", 171, "local:iso/pvc-setup-171-bbbbbb.iso", "ide3",
+                                                True).items() if k not in ("kind", "booted")}  # kept by 1.2.0
+        cloud = setupdisc.entry("h", "pve", 172, "local:iso/pvc-setup-172-cccccc.iso", "ide2", True)  # no question
+        discs = [new, old, cloud]
+        self.assertIs(setupdisc.awaiting_start(discs, "h", 170), new)
+        for host, vmid in (("other", 170), ("h", 171), ("h", 172), ("h", 173)):
+            self.assertIsNone(setupdisc.awaiting_start(discs, host, vmid))
+        setupdisc.mark_booted(discs, "h", 170)
+        self.assertIsNone(setupdisc.awaiting_start(discs, "h", 170))
+        setupdisc.mark_booted(discs, "h", 170, False)  # (its start failed)
+        self.assertIs(setupdisc.awaiting_start(discs, "h", 170), new)
+        self.assertEqual((old.get("booted"), cloud["booted"]), (None, True))
+
+    def test_first_question_waits_for_the_vm_to_run(self):
+        states = iter(["stopped", "stopped", "running"])  # (a Bulk Start: its turn comes a little later)
+
+        class Pve_:
+            def guest_status(self, node, kind, vmid):
+                return next(states)
+
+        seen = []
+        with mock.patch.object(setupdisc, "answer_boot_prompt", lambda p, node, vmid: seen.append(vmid) or True):
+            self.assertTrue(setupdisc.answer_first_question(Pve_(), "pve", 170, "windows", poll=0))
+        self.assertEqual(seen, [170])
+
+        class Stopped:
+            def guest_status(self, node, kind, vmid):
+                return "stopped"
+
+        with mock.patch.object(setupdisc, "RUNNING_WAIT_S", 0), \
+                mock.patch.object(setupdisc, "answer_boot_prompt", lambda *a: self.fail("it never ran")):
+            self.assertFalse(setupdisc.answer_first_question(Stopped(), "pve", 170, "windows", poll=0))
+
     def setUp(self):
         DemoPve._clusters.clear()
         self.pve = DemoPve(DEMO_HOSTS[0])
@@ -4792,9 +4893,15 @@ class SpiceAudioTest(unittest.TestCase):
 
     def test_refused_ticket_and_taken_over(self):
         from proxmox_controller.core.spice_audio import SpiceAudio, SpiceError
-        audio = SpiceAudio({"password": "wrong"}, lambda c, r: None, lambda d: None, opener=FakeSpice().opener)
+        opened, fake = [], FakeSpice()
+        audio = SpiceAudio({"password": "wrong"}, lambda c, r: None, lambda d: None,
+                           opener=lambda cfg, t: opened.append(fake.opener(cfg, t)) or opened[-1])
         with self.assertRaises(SpiceError):
             audio.start()
+        # closed again at once: the recorder goes on without sound and never calls stop() (01/12: a ResourceWarning
+        # in the strict run)
+        self.assertEqual([s.fileno() for s in opened], [-1])
+        self.assertIsNone(audio.main)
         audio = SpiceAudio({"password": "ticket"}, lambda c, r: None, lambda d: None,
                            opener=FakeSpice(end_main=True).opener)
         audio.start()

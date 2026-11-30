@@ -167,25 +167,15 @@ def first_logon_commands(*, remote_desktop: bool, dark: bool, guest_tools: bool)
     return out
 
 
-# Windows 10's Setup refuses an answer file whose <ProductKey> has no key ("Windows cannot read the <ProductKey> setting
-# from the unattend answer file", 28/11, 22H2); Windows 11 takes it. Microsoft's generic keys install an edition
-# without activating it — as the installer's own "I don't have a product key" does.
-WIN10_GENERIC_KEYS = {
-    "windows 10 home": "YTMG3-N6DKC-DKB77-7M9GH-8HVX7",
-    "windows 10 home n": "4CPRK-NM3K3-X6XXQ-RXX86-WXCHW",
-    "windows 10 pro": "VK7JG-NPHTM-C97JM-9MPGT-3V66T",
-    "windows 10 pro n": "2B87N-8KFHP-DKV6R-Y2C8J-PKCKT",
-    "windows 10 pro for workstations": "DXG7C-N36C4-C4HTG-X4T3X-2YV77",
-    "windows 10 education": "YNMGQ-8RYV3-4PGQ3-C8XTP-7CFBY",
-    "windows 10 enterprise": "XGVPP-NMH47-7TTHJ-W3FW7-8HV2C",
-}
-
-
 def product_key(edition: str) -> str:
-    """The <ProductKey> of the answer file: Windows 10's generic key for the edition, or none (Windows 11, Server)."""
-    key = WIN10_GENERIC_KEYS.get(edition.strip().lower(), "")
-    return (f"<ProductKey><Key>{key}</Key><WillShowUI>OnError</WillShowUI></ProductKey>" if key
-            else "<ProductKey><WillShowUI>OnError</WillShowUI></ProductKey>")
+    """The answer file's <ProductKey>, never with a key — the user's choice (24/10: "Όχι κλειδί", not even Microsoft's
+    generic one): Setup then shows its product key page, and the app answers it with "I don't have a product key"
+    (setupdisc.product_key_keys). Windows 11 takes the setting without a key; Windows 10's Setup refuses it ("Windows
+    cannot read the <ProductKey> setting from the unattend answer file", 28/11, 22H2), so for it the setting is left
+    out — the same page comes."""
+    if edition.strip().lower().startswith("windows 10"):
+        return ""
+    return "<ProductKey><WillShowUI>OnError</WillShowUI></ProductKey>"
 
 
 def answer_file(*, user: str, password: str, computer: str, edition: str, uefi: bool, language: str = DEFAULT_LANGUAGE,
@@ -213,13 +203,14 @@ def answer_file(*, user: str, password: str, computer: str, edition: str, uefi: 
         pe += _component("Microsoft-Windows-PnpCustomizationsWinPE",
                          f"      <DriverPaths>\n{paths}      </DriverPaths>\n")
     disks, windows_part = _disks(uefi)
+    key = product_key(edition)
     pe += _component("Microsoft-Windows-Setup", disks +
                      "      <ImageInstall>\n        <OSImage>\n          <InstallFrom>\n"
                      '            <MetaData wcm:action="add"><Key>/IMAGE/NAME</Key>'
                      f"<Value>{escape(edition)}</Value></MetaData>\n          </InstallFrom>\n"
                      f"          <InstallTo><DiskID>0</DiskID><PartitionID>{windows_part}</PartitionID></InstallTo>\n"
                      "        </OSImage>\n      </ImageInstall>\n"
-                     f"      <UserData>\n        {product_key(edition)}\n"
+                     "      <UserData>\n" + (f"        {key}\n" if key else "") +
                      "        <AcceptEula>true</AcceptEula>\n      </UserData>\n")
     specialize = _component("Microsoft-Windows-Shell-Setup", f"      <ComputerName>{escape(computer)}</ComputerName>\n")
     secret = f"<Value>{hidden(password, 'Password')}</Value><PlainText>false</PlainText>"

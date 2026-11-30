@@ -34,7 +34,8 @@ The app holds the API tokens and checks every request against its switches; noth
   the user types it in the app's window.
 - Take a `console_screenshot` before you type or click, and another after, to see what happened.
 - `console_send` types as a US keyboard: text with other characters goes in a file (`send_files`) or a command
-  (`run_command`) instead.
+  (`run_command`) instead. A guest set to another keyboard layout may get other characters for some keys: check the
+  screen after typing.
 - `run_command` needs the VM's QEMU guest agent. In Linux guests any text works; in Windows guests keep the command
   in ASCII, or send a script with `send_files` and run that.
 

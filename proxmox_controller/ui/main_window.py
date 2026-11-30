@@ -12,7 +12,7 @@ from PySide6.QtGui import QAction, QFont, QIcon, QKeySequence, QPainter, QPalett
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QMainWindow, QMenu, QStackedWidget, QToolButton, QVBoxLayout, QWidget
 
 from .. import APP_NAME
-from ..core import store, updates
+from ..core import setupdisc, store, updates
 from ..core.pve import Host, Pve
 from . import geometry, theme
 from .help import HelpDialog
@@ -363,6 +363,16 @@ class MainWindow(QMainWindow):
     def remember_setup_disc(self, disc: dict) -> None:
         """A new VM's setup disc, made through the connector: kept until its host's page takes it away."""
         self.settings.setdefault("setup_discs", []).append(disc)
+        self._save_settings()
+
+    def awaiting_start(self, host_id: str, vmid: int) -> str:
+        """For the connector: the question a VM made to install itself asks at its first start, while that start has
+        not come ("" otherwise)."""
+        e = setupdisc.awaiting_start(self.settings.get("setup_discs"), host_id, vmid)
+        return e["kind"] if e else ""
+
+    def mark_booted(self, host_id: str, vmid: int, booted: bool = True) -> None:
+        setupdisc.mark_booted(self.settings.get("setup_discs"), host_id, vmid, booted)
         self._save_settings()
 
     def _save_settings(self) -> None:

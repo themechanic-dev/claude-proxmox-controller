@@ -100,6 +100,10 @@ class Context:
     _live: dict = field(default_factory=dict, repr=False)  # vmid → its state read from the guest, once a request
     pointers: dict = field(default_factory=dict, repr=False)  # vmid → (state, mouse), read once a request
     remember: Callable[[dict], None] | None = None  # the app keeps a new VM's setup disc, to take it away when set up
+    # A VM of this host made to install itself without being started: the question its installer asks at the first
+    # start (setupdisc.FIRST_QUESTIONS; "" none) — and the mark that this start came (False: taken back, it failed)
+    awaiting: Callable[[int], str] | None = None
+    booted: Callable[[int, bool], None] | None = None
 
     def guests(self) -> list[dict]:
         if self._guests is None:
@@ -352,10 +356,40 @@ def _media(ctx: Context, a: dict):
 POWER_WORDS = {"start": "Start", "shutdown": "Shut down", "stop": "Stop", "reboot": "Reboot"}
 
 
+def _first_question(ctx: Context, g: dict, action: str) -> str:
+    """The installer's question this start brings, which the app answers: a VM made to install itself and not
+    started since (setupdisc.FIRST_QUESTIONS), or ""."""
+    if action != "start" or g.get("type") != "qemu" or ctx.awaiting is None:
+        return ""
+    kind = ctx.awaiting(g["vmid"]) or ""
+    return kind if kind in setupdisc.FIRST_QUESTIONS else ""
+
+
+def _first_question_words(kind: str, who: str = "It") -> str:
+    return (f"{who} was made to install itself and starts for the first time: the app itself "
+            f"{setupdisc.FIRST_QUESTIONS[kind]} (no second approval, whatever the Console switch says)")
+
+
+def _watch_first_question(ctx: Context, node: str, vmid: int, kind: str) -> str:
+    """The app watches the VM that has just started for its installer's question, in the background (it comes a
+    minute or minutes later), with the user's token — part of the approved request (the user's exceptions, 24/10 and
+    25/10). Returns what Claude is told."""
+    pve = ctx.admin or ctx.pve
+    threading.Thread(target=lambda: setupdisc.answer_first_question(pve, node, vmid, kind), daemon=True,
+                     name=f"{'boot-prompt' if kind == 'windows' else 'autoinstall'}-{vmid}").start()
+    return (f"the app watches its screen and {setupdisc.FIRST_QUESTIONS[kind]} (within "
+            f"{setupdisc.first_question_wait(kind) // 60} minutes"
+            + ("; if missed, it tries again through the firmware's Boot Manager" if kind == "windows" else "")
+            + "); check with console_screenshot")
+
+
 def _power_words(ctx: Context, a: dict):
     g = ctx.guest(a["vmid"])
     more = {"stop": ["Cuts it off at once, like pulling the plug: unsaved work inside is lost."],
             "shutdown": ["Asks the operating system inside to shut down cleanly."]}.get(a["action"], [])
+    kind = _first_question(ctx, g, a["action"])
+    if kind:
+        more = more + [_first_question_words(kind)]
     return f"{POWER_WORDS[a['action']]} {what(g)}", more
 
 
@@ -363,7 +397,15 @@ def _power(ctx: Context, a: dict):
     g = ctx.guest(a["vmid"])
     if g.get("template"):
         raise ToolError(f"{what(g)} is a template: templates are copied, not started.")
-    upid = ctx.pve.guest_action(g["node"], g["type"], g["vmid"], a["action"])
+    kind = _first_question(ctx, g, a["action"])
+    if kind:  # (marked before the start: the app's own page then does not watch for the question as well)
+        ctx.booted(g["vmid"], True)
+    try:
+        upid = ctx.pve.guest_action(g["node"], g["type"], g["vmid"], a["action"])
+    except Exception:
+        if kind:
+            ctx.booted(g["vmid"], False)
+        raise
     try:
         done = finish(ctx, g["node"], upid)
     except ToolError as e:
@@ -374,7 +416,10 @@ def _power(ctx: Context, a: dict):
                             "stop it at once with action stop — like pulling the plug, unsaved work inside is "
                             "lost.") from e
         raise
-    return {"guest": what(g), "action": a["action"], **done}
+    out = {"guest": what(g), "action": a["action"], **done}
+    if kind:
+        out["installer_question"] = _watch_first_question(ctx, g["node"], g["vmid"], kind)
+    return out
 
 
 def _bulk_words(ctx: Context, a: dict):
@@ -386,6 +431,10 @@ def _bulk_words(ctx: Context, a: dict):
         more.append(f"Each may take {int(a.get('timeout_s', 180))} s; " +
                     ("then it is stopped like pulling the plug." if a.get("force_stop", True) else
                      "one still running after that is left running."))
+    for g in gs:
+        kind = _first_question(ctx, g, a["action"])
+        if kind:
+            more.append(_first_question_words(kind, f"VM {g['vmid']}"))
     return f"{word} {len(gs)} guest{'s' if len(gs) != 1 else ''}", more
 
 
@@ -393,16 +442,32 @@ def _bulk(ctx: Context, a: dict):
     if not a["vmids"]:
         raise ToolError("vmids is empty.")
     by_node: dict[str, list[int]] = {}
+    first: dict[int, tuple[str, str]] = {}  # vmid → (node, its installer's question) for those started the first time
     for v in a["vmids"]:
         g = ctx.guest(v)
         by_node.setdefault(g["node"], []).append(g["vmid"])
+        kind = _first_question(ctx, g, a["action"])
+        if kind:
+            first[g["vmid"]] = (g["node"], kind)
     out = []
     for node, ids in by_node.items():
         if a["action"] == "start":
-            upid = ctx.pve.start_all(node, ids)
+            for vmid in [v for v in ids if v in first]:
+                ctx.booted(vmid, True)
+            try:
+                upid = ctx.pve.start_all(node, ids)
+            except Exception:
+                for vmid in [v for v in ids if v in first]:
+                    ctx.booted(vmid, False)
+                raise
         else:
             upid = ctx.pve.stop_all(node, ids, int(a.get("timeout_s", 180)), bool(a.get("force_stop", True)))
         out.append({"node": node, "vmids": ids, **finish(ctx, node, upid, wait=WAIT_S * 3)})
+        # (watched from now on: one started earlier in the order whose question went by is helped through the
+        # firmware's Boot Manager; one not started yet is waited for)
+        said = {str(v): _watch_first_question(ctx, node, v, first[v][1]) for v in ids if v in first}
+        if said:
+            out[-1]["installer_questions"] = said
     return out
 
 
@@ -975,29 +1040,28 @@ def _create_vm(ctx: Context, a: dict):
     except Exception:
         setupdisc.delete(ctx.admin or ctx.pve, node, volid)  # (deleting an ISO needs the user's token)
         raise
-    if ctx.remember is not None:
-        ctx.remember(setupdisc.entry(ctx.host.id, node, vmid, volid, drive, win["virtio"] and win["guest_tools"]))
+    if ctx.remember is not None:  # (not started now: the app answers the question at its first start, whoever starts it)
+        ctx.remember(setupdisc.entry(ctx.host.id, node, vmid, volid, drive, win["virtio"] and win["guest_tools"],
+                                     kind="windows", booted=bool(start) and made["status"] == "done"))
     out = {"vmid": vmid, "name": p["name"], "node": node, **made, "windows": {
         "edition": win["edition"], "language": win["language"], "user": win["user"],
         "password": "set by the user (not shown to you)", "remote_desktop": win["remote_desktop"],
         "answer_disc": f"{volid} on {drive} — the app deletes it once Windows is ready"}}
     if made["status"] != "done":
-        out["note"] = "The VM is still being made: start it when task_log shows it finished, and press Enter in its " \
-                      "console at 'Press any key to boot from CD or DVD' (about 10 s after the start)."
+        out["note"] = ("The VM is still being made: start it with guest_power when task_log shows it finished. The "
+                       "app then presses Enter at 'Press any key to boot from CD or DVD' itself.")
         return out
     if start:
         out["started"] = finish(ctx, node, ctx.pve.guest_action(node, "qemu", vmid, "start"))["status"]
         # The app answers the boot question itself, with the user's token: it waits only ~5 s, so no approval could
         # come in time (the user's exception, 24/10) — part of this approved request. In the background: it may
         # come a minute later, and a missed one is retried through the firmware's Boot Manager.
-        pve = ctx.admin or ctx.pve
-        threading.Thread(target=lambda: setupdisc.answer_boot_prompt(pve, node, vmid), daemon=True,
-                         name=f"boot-prompt-{vmid}").start()
-        out["boot_key"] = ("the app watches its screen and presses Enter when 'Press any key to boot from CD or DVD' "
-                           f"shows (within {setupdisc.BOOT_PROMPT_WAIT_S // 60} minutes; if missed, it tries again "
-                           "through the firmware's Boot Manager); check with console_screenshot")
-    elif a.get("start"):
-        out["started"] = NOT_STARTED
+        out["boot_key"] = _watch_first_question(ctx, node, vmid, "windows")
+    else:
+        if a.get("start"):
+            out["started"] = NOT_STARTED
+        out["boot_key"] = ("not started: when it is started (guest_power, or the user in the app), the app presses "
+                           "Enter at 'Press any key to boot from CD or DVD' itself")
     out["next"] = ("Windows installs itself (about 15–30 minutes, with restarts); watch it with console_screenshot. "
                    "Done when it shows the desktop" + (" and the guest agent answers (run_command works)"
                                                        if win["virtio"] and win["guest_tools"] else "") + ".")
@@ -1025,27 +1089,27 @@ def _create_linux_vm(ctx: Context, a: dict, node: str, p: dict):
     except Exception:
         setupdisc.delete(ctx.admin or ctx.pve, node, volid)  # (deleting an ISO needs the user's token)
         raise
-    if ctx.remember is not None:
-        ctx.remember(setupdisc.entry(ctx.host.id, node, vmid, volid, drive, True))
+    if ctx.remember is not None:  # (not started now: the app answers the question at its first start, whoever starts it)
+        ctx.remember(setupdisc.entry(ctx.host.id, node, vmid, volid, drive, True, kind="ubuntu",
+                                     booted=bool(start) and made["status"] == "done"))
     out = {"vmid": vmid, "name": p["name"], "node": node, **made, "ubuntu": {
         "user": linux["user"], "password": "set by the user (not shown to you)",
         "network": _address_words(static), "setup_disc": f"{volid} on {drive} — the app deletes it once the agent "
                                                           "answers"}}
     if made["status"] != "done":
-        out["note"] = ("The VM is still being made: start it when task_log shows it finished, and type yes in its "
-                       "console at 'Continue with autoinstall? (yes|no)' (about 2–3 minutes after the start).")
+        out["note"] = ("The VM is still being made: start it with guest_power when task_log shows it finished. The "
+                       "app then types yes at 'Continue with autoinstall? (yes|no)' itself.")
         return out
     if start:
         out["started"] = finish(ctx, node, ctx.pve.guest_action(node, "qemu", vmid, "start"))["status"]
         # The app types yes itself, with the user's token (the user's exception, 25/10) — part of this approved
         # request; in the background, as the question comes minutes later
-        pve = ctx.admin or ctx.pve
-        threading.Thread(target=lambda: autoinstall.answer_question(pve, node, vmid), daemon=True,
-                         name=f"autoinstall-{vmid}").start()
-        out["question"] = ("the app watches its screen and types yes at 'Continue with autoinstall? (yes|no)' "
-                           f"(within {autoinstall.QUESTION_WAIT_S // 60} minutes); check with console_screenshot")
-    elif a.get("start"):
-        out["started"] = NOT_STARTED
+        out["question"] = _watch_first_question(ctx, node, vmid, "ubuntu")
+    else:
+        if a.get("start"):
+            out["started"] = NOT_STARTED
+        out["question"] = ("not started: when it is started (guest_power, or the user in the app), the app types yes "
+                           "at 'Continue with autoinstall? (yes|no)' itself")
     out["next"] = ("Ubuntu Server installs itself (about 15 minutes, then it restarts into the installed system); "
                    "done when the guest agent answers — its address then shows in Proxmox Controller and run_command "
                    "works.")
@@ -2188,12 +2252,13 @@ def _tools() -> list[Tool]:
              "Windows (win11/win10) installs itself with windows_user: the app puts an answer file on a disc of its "
              "own — VirtIO drivers from virtio_iso, the edition, no setup questions, that user with a password the "
              "USER types in Proxmox Controller's window (you never give or see it), optionally Remote Desktop and the "
-             "dark theme, and the VirtIO guest tools with the QEMU guest agent last; with start, the app presses "
-             "Enter at the installer's 'Press any key to boot from CD' itself (it waits only seconds). The disc is "
+             "dark theme, and the VirtIO guest tools with the QEMU guest agent last; at its first start (with start, "
+             "or later with guest_power) the app presses Enter at the installer's 'Press any key to boot from CD' "
+             "itself (it waits only seconds). The disc is "
              "deleted once Windows is ready. An Ubuntu Server ISO from 24.04 on (profile linux) installs itself with "
              "linux_user: autoinstall answers on a disc of the app's — that user with the password the USER types, "
              "optionally an SSH key and a static_ip, the whole disk, the QEMU guest agent, OpenSSH, the host's time "
-             "zone; with start, the app types yes at the installer's 'Continue with autoinstall?' itself. About 15 "
+             "zone; at its first start the app types yes at the installer's 'Continue with autoinstall?' itself. About 15 "
              "minutes; the disc is deleted once the agent answers.",
              {**host, "name": {"type": "string"}, "iso": {"type": "string", "description": "An ISO's volid."},
               "profile": {"type": "string", "enum": list(PROFILES)}, "vmid": {"type": "integer", "minimum": 100},
@@ -2319,7 +2384,9 @@ def _tools() -> list[Tool]:
              ("host", "vmid", "action"), _record, _record_words),
         Tool("console_send", "console", "Type text into a running guest's console and/or press keys: enter, tab, "
              "escape, backspace, delete, arrows (up, down, left, right), home, end, pageup, pagedown, f1–f12, and "
-             "combinations such as ctrl+alt+delete or ctrl+c. Text is typed as on a US keyboard. With text and keys, "
+             "combinations such as ctrl+alt+delete or ctrl+c. Text is typed as on a US keyboard: a guest set to another "
+             "layout gets other characters for some keys (with US-International, ' and \" wait for the next key, "
+             "as accents do) — check with console_screenshot. With text and keys, "
              "the text is typed first and the keys pressed after it (type a command, then enter). For another order "
              "— keys first, or several of each — give steps instead, done in their order: for example "
              "[{\"keys\": [\"ctrl+l\"]}, {\"text\": \"example.org\"}, {\"keys\": [\"enter\"]}].",

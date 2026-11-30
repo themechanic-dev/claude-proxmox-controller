@@ -13,7 +13,7 @@ import re
 import secrets
 import time
 
-from . import screen, store
+from . import autoinstall, screen, store
 from .isofs import make_iso
 from .pve import Pve, PveError
 
@@ -62,10 +62,62 @@ def delete(pve: Pve, node: str, volid: str) -> None:
         pve.wait_task(node, upid, timeout=120)
 
 
-def entry(host_id: str, node: str, vmid: int, volid: str, drive: str, agent: bool) -> dict:
-    """What the app remembers of a disc, to take it away later (agent: the setup installs the guest agent)."""
+def entry(host_id: str, node: str, vmid: int, volid: str, drive: str, agent: bool, kind: str = "",
+          booted: bool = True) -> dict:
+    """What the app remembers of a disc, to take it away later (agent: the setup installs the guest agent). kind: the
+    question the setup's installer asks at its first start, which the app answers (FIRST_QUESTIONS; "" none);
+    booted: that start has happened, with the app watching for the question."""
     return {"host": host_id, "node": node, "vmid": int(vmid), "volid": volid, "drive": drive, "agent": bool(agent),
-            "made": int(time.time())}
+            "made": int(time.time()), "kind": kind, "booted": bool(booted)}
+
+
+# The installers' one question at their first start, answered by the app (the user's exceptions, 24/10 and 25/10:
+# no second approval, whatever the Console switch says). A VM made without starting it once had nobody to answer it
+# when it was started later: Windows went on to the network boot (01/12, VM 332).
+FIRST_QUESTIONS = {"windows": "presses Enter at the installer's 'Press any key to boot from CD or DVD'",
+                   "ubuntu": "types yes at the installer's 'Continue with autoinstall? (yes|no)'"}
+
+
+def awaiting_start(entries, host_id: str, vmid: int) -> dict | None:
+    """The setup disc of a VM made without being started: its installer's question comes at the start to come."""
+    for e in entries or []:
+        if (e.get("host") == host_id and int(e.get("vmid", -1)) == int(vmid) and e.get("kind") in FIRST_QUESTIONS
+                and not e.get("booted", True)):  # (a disc remembered before 1.3.0 has neither: not watched)
+            return e
+    return None
+
+
+def mark_booted(entries, host_id: str, vmid: int, booted: bool = True) -> None:
+    """Marks the first start of a VM that installs itself as come (False: taken back, the start failed)."""
+    for e in entries or []:
+        if e.get("host") == host_id and int(e.get("vmid", -1)) == int(vmid) and e.get("kind") in FIRST_QUESTIONS:
+            e["booted"] = bool(booted)
+
+
+def first_question_wait(kind: str) -> int:
+    """How long after a start the question may still come (and its watch goes on)."""
+    return BOOT_PROMPT_WAIT_S if kind == "windows" else autoinstall.QUESTION_WAIT_S
+
+
+RUNNING_WAIT_S = 600  # Bulk Start starts guests one after the other, with their boot order's delays
+
+
+def answer_first_question(pve: Pve, node: str, vmid: int, kind: str, poll: float = 2.0) -> bool:
+    """Watches a VM that has just started — or is about to, in a Bulk Start — for its installer's question
+    (FIRST_QUESTIONS) and answers it."""
+    end = time.monotonic() + RUNNING_WAIT_S
+    while True:  # (its console opens only once it runs)
+        try:
+            if pve.guest_status(node, "qemu", vmid) == "running":
+                break
+        except PveError:
+            pass
+        if time.monotonic() > end:
+            return False
+        time.sleep(poll)
+    if kind == "windows":
+        return answer_boot_prompt(pve, node, vmid)
+    return autoinstall.answer_question(pve, node, vmid)
 
 
 QUESTION_BAND = 0.09   # Windows writes its question in the top 9% of the screen …
