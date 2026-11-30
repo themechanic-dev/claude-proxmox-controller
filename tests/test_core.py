@@ -3746,6 +3746,13 @@ class GuestFilesTest(unittest.TestCase):
         self.assertFalse(any(m in script for m in ("{tmp}", "{folder}", "{name}")))
         self.assertTrue(all(ord(c) < 128 for c in script))
 
+    def test_a_copy_into_a_drive_root_makes_no_folder(self):
+        # 29/11 and 30/11 (send_files into W:\\): New-Item on the root's parent failed with "The path is not
+        # of a legal form"; measured again 01/12 on Windows 11 with the old and the new script (C:\\)
+        self.assertIn("if ($up -and -not (Test-Path -LiteralPath $up -PathType Container))", guestfiles._WIN_HEAD)
+        self.assertNotIn("New-Item -ItemType Directory -Force -Path ([IO.Path]::GetDirectoryName($t))",
+                         guestfiles._WIN_HEAD)
+
     def test_scripts_stay_ascii_and_are_filled(self):
         for name in ("LINUX_LIST", "LINUX_SEND_NET", "LINUX_RECV_NET", "LINUX_JOIN", "LINUX_PACK", "WINDOWS_LIST",
                      "WINDOWS_SEND_NET", "WINDOWS_RECV_NET", "WINDOWS_JOIN", "WINDOWS_PACK", "LINUX_OPS",

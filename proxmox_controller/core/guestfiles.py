@@ -220,7 +220,8 @@ function Unzip([string]$zip, [string]$dest) {
       $t = [IO.Path]::GetFullPath((Join-Path $dest $e.FullName))
       if (-not $t.StartsWith($root)) { continue }
       if ($e.FullName.EndsWith('/')) { New-Item -ItemType Directory -Force -Path $t | Out-Null; continue }
-      New-Item -ItemType Directory -Force -Path ([IO.Path]::GetDirectoryName($t)) | Out-Null
+      $up = [IO.Path]::GetDirectoryName($t)
+      if ($up -and -not (Test-Path -LiteralPath $up -PathType Container)) { New-Item -ItemType Directory -Force -Path $up | Out-Null }
       [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $t, $true)
       try { (Get-Item -LiteralPath $t).LastWriteTime = $e.LastWriteTime.DateTime } catch {}
     }
