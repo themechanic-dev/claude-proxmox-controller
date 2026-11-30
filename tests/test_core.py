@@ -3972,6 +3972,18 @@ class WinSetupTest(unittest.TestCase):
                         return c
         return None
 
+    def test_windows_10_gets_its_generic_key(self):
+        # 28/11: Windows 10 22H2's Setup stopped at "Windows cannot read the <ProductKey> setting" — no key in it
+        _, root = self.xml(edition="Windows 10 Pro")
+        setup = self.component(root, "windowsPE", "Microsoft-Windows-Setup")
+        key = setup.find("u:UserData/u:ProductKey/u:Key", self.NS)
+        self.assertEqual(key.text, "VK7JG-NPHTM-C97JM-9MPGT-3V66T")  # installs the edition, does not activate it
+        self.assertEqual(setup.find("u:UserData/u:ProductKey/u:WillShowUI", self.NS).text, "OnError")
+        _, root = self.xml(edition="Windows 11 Pro")  # Windows 11: as before (it takes no key)
+        setup = self.component(root, "windowsPE", "Microsoft-Windows-Setup")
+        self.assertIsNone(setup.find("u:UserData/u:ProductKey/u:Key", self.NS))
+        self.assertEqual(winsetup.product_key("Windows 10 Home").count("YTMG3-N6DKC-DKB77-7M9GH-8HVX7"), 1)
+
     def test_answer_file(self):
         text, root = self.xml(remote_desktop=True, dark=True)
         self.assertNotIn("S3cret", text)  # only Windows' hidden form
