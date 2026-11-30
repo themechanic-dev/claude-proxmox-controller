@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Installs Proxmox Controller for this user:
-#   1. checks for Python 3.10–3.14 with its venv module,
+#   1. checks for Python 3.12–3.14 with its venv module (what the README says and the tests run on),
 #   2. creates the app's own Python environment in ./.venv and installs Qt for Python (PySide6) into it,
-#   3. adds the launcher and the icon to the app menu (~/.local/share).
+#   3. adds the launcher and the icon to the app menu (~/.local/share), and the bridge's command
+#      proxmox-controller-mcp (~/.local/bin) that the Claude plugin starts.
 # No system packages are installed, nothing runs in the background and nothing starts at login.
 # Undo with ./uninstall.sh
 set -euo pipefail
@@ -15,13 +16,13 @@ PY="$(command -v python3 || true)"
 
 # --- 1. Python ----------------------------------------------------------------------------------
 if [ -z "$PY" ]; then
-  echo "python3 was not found. Install Python 3.10 or newer, then run ./install.sh again." >&2
+  echo "python3 was not found. Install Python 3.12 or newer, then run ./install.sh again." >&2
   exit 1
 fi
 if ! "$PY" -I - <<'PY'
 import sys
-if not (3, 10) <= sys.version_info[:2] <= (3, 14):
-    sys.exit("Python 3.10 to 3.14 is needed (found %d.%d)." % sys.version_info[:2])
+if not (3, 12) <= sys.version_info[:2] <= (3, 14):
+    sys.exit("Python 3.12 to 3.14 is needed (found %d.%d)." % sys.version_info[:2])
 try:
     import ensurepip, venv  # noqa: F401
 except ImportError:

@@ -2218,6 +2218,22 @@ class ConnectorToolsTest(unittest.TestCase):
             st = self.pve.agent_exec_status("pve", 201, 1)
         self.assertEqual((st["out-data"], st["err-data"]), ("καλημέρα ok\n", "é"))
 
+    def test_a_busy_guest_agent_is_asked_again(self):
+        # 27/11, VMs 100 and 300 under heavy tests: one 'got timeout' stopped the wait while the program went on
+        busy = T_pve.PveError("qga command 'guest-exec-status' failed - got timeout", status=500)
+        done = {"exited": 1, "exitcode": 0, "out-data": "ok\n"}
+        with mock.patch.object(DemoPve, "get", side_effect=[busy, busy, done]) as get, \
+                mock.patch.object(T_pve, "AGENT_STATUS_WAIT_S", 0):
+            self.assertEqual(self.pve.agent_exec_status("pve", 201, 7)["out-data"], "ok\n")
+        self.assertEqual(get.call_count, 3)
+        with mock.patch.object(DemoPve, "get", side_effect=[busy] * T_pve.AGENT_STATUS_TRIES), \
+                mock.patch.object(T_pve, "AGENT_STATUS_WAIT_S", 0), self.assertRaises(T_pve.PveError):
+            self.pve.agent_exec_status("pve", 201, 7)  # always busy: said, after a few tries
+        other = T_pve.PveError("Agent error: PID ld does not exist", status=500)
+        with mock.patch.object(DemoPve, "get", side_effect=[other]) as get, self.assertRaises(T_pve.PveError):
+            self.pve.agent_exec_status("pve", 201, 7)
+        self.assertEqual(get.call_count, 1)  # anything else is no reason to ask again
+
     def test_console_send_says_what_it_cannot_type(self):
         # the console types as a US keyboard: Greek letters were lost without a word (05/11)
         with mock.patch.object(connector_tools.screen, "send") as send, \

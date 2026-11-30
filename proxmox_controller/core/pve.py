@@ -32,6 +32,8 @@ DISK_CONTENT = ("images", "rootdir")  # VM disks, container disks
 NETWORK_STORAGE = ("cifs", "nfs", "cephfs", "rbd", "iscsi", "iscsidirect", "glusterfs", "pbs", "esxi")
 TASK_READ_TRIES = 4  # a task followed to its end: an answer lost on the way is asked for again, this many times in all
 TASK_RETRY_WAIT_S = 1.0  # ... waiting 1, 2, then 4 seconds between them
+AGENT_STATUS_TRIES = 4  # a guest agent too busy to tell a program's state in time: asked this many times in all
+AGENT_STATUS_WAIT_S = 2.0  # ... this long apart
 
 
 def storage_order(storage: dict, content: str | None = None) -> tuple:
@@ -722,8 +724,17 @@ class Pve:
         return int(data["pid"])
 
     def agent_exec_status(self, node: str, vmid: int, pid: int) -> dict:
-        """{"exited": 0|1, "exitcode", "out-data", "err-data", "out-truncated", "err-truncated", …}"""
-        st = self.get(f"/nodes/{q(node)}/qemu/{int(vmid)}/agent/exec-status", pid=int(pid)) or {}
+        """{"exited": 0|1, "exitcode", "out-data", "err-data", "out-truncated", "err-truncated", …}. A busy guest agent
+        that does not answer in time ("qga command 'guest-exec-status' failed - got timeout") is asked again — the
+        program goes on inside the VM meanwhile (measured 27/11 on VMs 100 and 300 under heavy tests)."""
+        for attempt in range(AGENT_STATUS_TRIES):
+            try:
+                st = self.get(f"/nodes/{q(node)}/qemu/{int(vmid)}/agent/exec-status", pid=int(pid)) or {}
+                break
+            except PveError as e:
+                if "got timeout" not in str(e) or attempt == AGENT_STATUS_TRIES - 1:
+                    raise
+                time.sleep(AGENT_STATUS_WAIT_S)
         for key in ("out-data", "err-data"):
             if isinstance(st.get(key), str):
                 st[key] = agent_text(st[key])
