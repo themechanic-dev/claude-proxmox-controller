@@ -97,6 +97,7 @@ class Context:
     kinds: frozenset = frozenset(("read", "power", "change", "destroy", "host", "console", "commands"))  # not Off
     showing: bool = False          # the request goes to the user's window: its words may bring a picture
     _guests: list | None = field(default=None, repr=False)
+    _live: dict = field(default_factory=dict, repr=False)  # vmid → its state read from the guest, once a request
     pointers: dict = field(default_factory=dict, repr=False)  # vmid → (state, mouse), read once a request
     remember: Callable[[dict], None] | None = None  # the app keeps a new VM's setup disc, to take it away when set up
 
@@ -112,8 +113,22 @@ class Context:
             raise ToolError("vmid must be a number.") from e
         for g in self.guests():
             if g["vmid"] == vmid:
-                return g
+                return self._with_live_status(g)
         raise ToolError(f"There is no guest {vmid} on {self.host.name}.")
+
+    def _with_live_status(self, g: dict) -> dict:
+        """The guest with its state as it is now. The guest list follows a start or a shutdown ~10 s late, so right
+        after guest_power answered "done" the next tool saw the old state: run_command said "is not running",
+        restore_backup "is running" (measured 09/11 and 27/11)."""
+        if g.get("template") or g.get("type") not in ("qemu", "lxc"):
+            return g
+        if g["vmid"] not in self._live:
+            try:
+                self._live[g["vmid"]] = (self.admin or self.pve).guest_status(g["node"], g["type"], g["vmid"])
+            except PveError:
+                self._live[g["vmid"]] = ""  # the list's state is all there is
+        live = self._live[g["vmid"]]
+        return dict(g, status=live) if live and live != g.get("status") else g
 
     def node(self, wanted: str = "") -> str:
         nodes = [n["node"] for n in (self.admin or self.pve).nodes() if n.get("status", "online") == "online"]
@@ -349,7 +364,17 @@ def _power(ctx: Context, a: dict):
     if g.get("template"):
         raise ToolError(f"{what(g)} is a template: templates are copied, not started.")
     upid = ctx.pve.guest_action(g["node"], g["type"], g["vmid"], a["action"])
-    return {"guest": what(g), "action": a["action"], **finish(ctx, g["node"], upid)}
+    try:
+        done = finish(ctx, g["node"], upid)
+    except ToolError as e:
+        if a["action"] in ("shutdown", "reboot") and "got timeout" in str(e):  # (05/11: said nothing more)
+            raise ToolError(f"{e}\n\n{what(g)} did not {'shut down' if a['action'] == 'shutdown' else 'restart'} in "
+                            "time: the system inside did not react, or its QEMU guest agent did not answer (Proxmox "
+                            "asks through it when the VM has it turned on). It is still running. Try again later, or "
+                            "stop it at once with action stop — like pulling the plug, unsaved work inside is "
+                            "lost.") from e
+        raise
+    return {"guest": what(g), "action": a["action"], **done}
 
 
 def _bulk_words(ctx: Context, a: dict):
@@ -1735,6 +1760,11 @@ def _send_words(ctx: Context, a: dict):
 def _send(ctx: Context, a: dict):
     g = ctx.guest(a["vmid"])
     steps = _send_steps(a)
+    odd = sorted({ch for kind, what_ in steps if kind == "text" for ch in screen.typable(what_)[1]})
+    if odd:  # the guest maps keys as a US keyboard: these were lost without a word (05/11)
+        raise ToolError("The console types as a US keyboard, and it has no key for " + " ".join(repr(c) for c in
+                        odd[:20]) + ", so nothing was typed. Text like this goes in a file (send_files) or a command "
+                        "(run_command).")
     try:
         pressed = screen.send(_opener(ctx, g), steps=steps)
     except ValueError as e:
@@ -1756,6 +1786,26 @@ cd -- "$h" 2>/dev/null || cd /
 exec runuser -u "$u" -- env HOME="$h" USER="$u" LOGNAME="$u" "$@"
 """
 USER_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}")
+# A character outside ASCII in a command's words or its input stalls the guest agent: "qga command 'guest-exec'
+# failed - got timeout", then "QEMU guest agent is not running" for a while, and the command never runs (measured
+# 21/10, 05/11, 27/11). In a Linux guest they travel as base64 instead, and the shell makes them words again
+# (measured 30/11 on Ubuntu 26.04: Greek words, a word ending in a line end, and Greek input all came through).
+ASCII_ARGS = ('n=$#; i=0; while [ $i -lt $n ]; do v=$(printf %s "$1" | base64 -d; printf x); v=${v%x}; shift; '
+              'set -- "$@" "$v"; i=$((i+1)); done; ')
+
+
+def _b64(text: str) -> str:
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def ascii_transport(command: list[str], text: str) -> tuple[list[str], str]:
+    """A command and its input as the guest agent takes them: unchanged when all is ASCII; else every word in base64,
+    made a word again by sh, and the input in base64 through base64 -d (Linux guests)."""
+    if all(c.isascii() for c in command) and text.isascii():
+        return command, text
+    if text.isascii():
+        return ["sh", "-c", ASCII_ARGS + 'exec "$@"', "sh", *(_b64(c) for c in command)], text
+    return ["sh", "-c", ASCII_ARGS + 'base64 -d | "$@"', "sh", *(_b64(c) for c in command)], _b64(text)
 
 
 def _exec_words(ctx: Context, a: dict):
@@ -1773,15 +1823,24 @@ def _exec(ctx: Context, a: dict):
         raise ToolError(f"{what(g)} is not running.")
     if not a["command"] or not all(isinstance(c, str) for c in a["command"]):
         raise ToolError("command is the program and its arguments, as a list of strings.")
-    command = list(a["command"])
-    if a.get("user"):
-        if not USER_NAME.fullmatch(a["user"]):
-            raise ToolError(f"user: '{a['user']}' — a user name of the VM.")
+    command, text = list(a["command"]), str(a.get("input", ""))
+    if a.get("user") and not USER_NAME.fullmatch(a["user"]):
+        raise ToolError(f"user: '{a['user']}' — a user name of the VM.")
+    plain = all(c.isascii() for c in command) and text.isascii()
+    if a.get("user") or not plain:
         reader = ctx.admin or ctx.pve
-        if guestfiles.os_of(reader.guest_config(g["node"], "qemu", g["vmid"])) == "windows":
+        windows = guestfiles.os_of(reader.guest_config(g["node"], "qemu", g["vmid"])) == "windows"
+        if a.get("user") and windows:
             raise ToolError("user is for Linux guests; on Windows the command runs as the guest agent (SYSTEM).")
+        if not plain and windows:
+            odd = sorted({ch for ch in "".join(command) + text if not ch.isascii()})
+            raise ToolError("Characters outside ASCII (" + " ".join(odd[:20]) + ") in a command or its input stall "
+                            "the guest agent, so nothing was sent. On Windows put the text in a file with send_files "
+                            "and run that, or write the command in ASCII.")
+    if a.get("user"):
         command = ["sh", "-c", RUN_AS, "sh", a["user"], *command]
-    pid = ctx.pve.agent_exec(g["node"], g["vmid"], command, a.get("input", ""))
+    command, text = ascii_transport(command, text)
+    pid = ctx.pve.agent_exec(g["node"], g["vmid"], command, text)
     end = time.monotonic() + min(int(a.get("timeout_s", 60)), EXEC_WAIT_S)
     while True:
         st = ctx.pve.agent_exec_status(g["node"], g["vmid"], pid)

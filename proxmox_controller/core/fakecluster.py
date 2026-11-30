@@ -676,6 +676,11 @@ class FakeCluster:
             out["spice"] = 1
         return out
 
+    def lxc_status(self, p, node, vmid):
+        g = self._guest("lxc", vmid)
+        on = g["status"] == "running"
+        return {"vmid": int(vmid), "status": g["status"], "name": g["name"], "uptime": g.get("uptime", 7200) if on else 0}
+
     def monitor(self, p, node, vmid):
         """QEMU's monitor, for 'info mice' only: the mouse a click from the console moves, as QEMU lists it (measured
         on the user's host, 23/10: Windows 11 with SPICE and no tablet — only the PS/2 mouse; Ubuntu — vmmouse, which
@@ -1176,6 +1181,7 @@ ROUTES = [
     (("GET", r"/cluster/backup-info/not-backed-up"), FakeCluster.not_backed_up),
     (("GET", rf"/nodes/{_N}/qemu/(\d+)/pending"), FakeCluster.qemu_pending),
     (("GET", rf"/nodes/{_N}/qemu/(\d+)/status/current"), FakeCluster.qemu_status),
+    (("GET", rf"/nodes/{_N}/lxc/(\d+)/status/current"), FakeCluster.lxc_status),
     (("POST", rf"/nodes/{_N}/qemu/(\d+)/spiceproxy"), FakeCluster.spiceproxy),
     (("POST", rf"/nodes/{_N}/qemu/(\d+)/monitor"), FakeCluster.monitor),
     (("PUT", rf"/nodes/{_N}/qemu/(\d+)/sendkey"), FakeCluster.send_key),

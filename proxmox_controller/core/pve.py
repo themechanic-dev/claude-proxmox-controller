@@ -126,6 +126,18 @@ def fetch_fingerprint(address: str, timeout: float = 8.0) -> str:
 
 
 
+def agent_text(text: str) -> str:
+    """What a program printed inside a VM. Proxmox reads the guest agent's bytes one character a byte (Latin-1), so
+    UTF-8 came as 'ÎºÎ±Î»Î·' for 'καλη' (measured 13/11 and 30/11, Ubuntu 26.04): read again as UTF-8 when it is
+    that. Anything else — a Windows code page — is left as it came."""
+    if not text or text.isascii():
+        return text
+    try:
+        return text.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return text
+
+
 def backup_kind(b: dict) -> str:
     """qemu or lxc. Proxmox says it (subtype); the file name does too: vzdump-qemu-114-2026_10_14-11_20_01.vma.zst."""
     if b.get("subtype") in ("qemu", "lxc"):
@@ -478,6 +490,11 @@ class Pve:
         """Presses a key in a running VM, as QEMU names it ("ret", "ctrl-alt-delete")."""
         self.put(f"/nodes/{q(node)}/qemu/{int(vmid)}/sendkey", key=key)
 
+    def guest_status(self, node: str, kind: str, vmid: int) -> str:
+        """A guest's state now ("running", "stopped"…), from the guest itself. The guest list (/cluster/resources)
+        follows a start or a shutdown only some seconds later (measured 09/11 and 27/11: ~10 s)."""
+        return str((self.get(f"/nodes/{q(node)}/{q(kind)}/{int(vmid)}/status/current") or {}).get("status", ""))
+
     def vm_status(self, node: str, vmid: int) -> dict:
         """A VM's state now: status, uptime (seconds since QEMU started it), qmpstatus, spice…"""
         return self.get(f"/nodes/{q(node)}/qemu/{int(vmid)}/status/current") or {}
@@ -706,7 +723,11 @@ class Pve:
 
     def agent_exec_status(self, node: str, vmid: int, pid: int) -> dict:
         """{"exited": 0|1, "exitcode", "out-data", "err-data", "out-truncated", "err-truncated", …}"""
-        return self.get(f"/nodes/{q(node)}/qemu/{int(vmid)}/agent/exec-status", pid=int(pid)) or {}
+        st = self.get(f"/nodes/{q(node)}/qemu/{int(vmid)}/agent/exec-status", pid=int(pid)) or {}
+        for key in ("out-data", "err-data"):
+            if isinstance(st.get(key), str):
+                st[key] = agent_text(st[key])
+        return st
 
     def agent_ping(self, node: str, vmid: int) -> bool:
         """Whether the VM's QEMU guest agent answers now."""

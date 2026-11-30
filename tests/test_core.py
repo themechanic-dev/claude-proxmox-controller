@@ -27,6 +27,7 @@ from proxmox_controller.core import apt, ssh as sshmod
 from proxmox_controller.core import (autostart, claude_access, claude_policy, connector_link, connector_tools, jobs,
                                      mcp, netinfo, screen, sounds, spice, startup, store, tasks, vault, vmhw, wol)
 from proxmox_controller.core import claude_connect, ubuntu_releases, updates, web
+from proxmox_controller.core import pve as T_pve
 from proxmox_controller.core import (autoinstall, cloudseed, guestfiles, isofs, setupdisc, staticnet, timezones,
                                      winsetup)
 from proxmox_controller.core.des import encrypt_block, vnc_response
@@ -2157,6 +2158,82 @@ class ConnectorToolsTest(unittest.TestCase):
         done = subprocess.run(["sh", "-c", connector_tools.RUN_AS, "sh", "no-such-user-pc", "true"],
                               capture_output=True, text=True)
         self.assertEqual((done.returncode, done.stderr.strip()), (125, "There is no user no-such-user-pc in this VM."))
+
+    def sent_to_agent(self, **args):
+        """run_command's argv and input as the guest agent was given them."""
+        sent = []
+        real = DemoPve.agent_exec
+        with mock.patch.object(DemoPve, "agent_exec", lambda me, node, vmid, argv, input_data="": sent.append(
+                (argv, input_data)) or real(me, node, vmid, ["true"])):
+            self.run_tool("run_command", host="demo-pve", vmid=201, reason="r", **args)
+        return sent[-1]
+
+    @unittest.skipIf(sys.platform.startswith("win"), "the Linux guest's side runs here")
+    def test_words_outside_ascii_reach_a_linux_guest(self):
+        # they stalled the guest agent (21/10, 05/11, 27/11): it is given ASCII only, and the guest's shell makes the
+        # words again — measured on Ubuntu 26.04 on 30/11, and run here the same way
+        argv, text = self.sent_to_agent(command=["printf", "%s|%s", "καλημέρα κόσμε", "line\n"])
+        self.assertTrue(all(w.isascii() for w in argv) and text == "")
+        done = subprocess.run(argv, capture_output=True)
+        self.assertEqual(done.stdout.decode("utf-8"), "καλημέρα κόσμε|line\n")
+        argv, text = self.sent_to_agent(command=["cat"], input="γεια σου\nαλάτι")
+        self.assertTrue(all(w.isascii() for w in argv) and text.isascii())
+        done = subprocess.run(argv, input=text.encode(), capture_output=True)
+        self.assertEqual((done.returncode, done.stdout.decode("utf-8")), (0, "γεια σου\nαλάτι"))
+        argv, _ = self.sent_to_agent(command=["echo", "ένα"], user="user")  # the user's wrapper travels inside
+        self.assertEqual([base64.b64decode(w).decode("utf-8") for w in argv[4:]],
+                         ["sh", "-c", connector_tools.RUN_AS, "sh", "user", "echo", "ένα"])
+        self.assertEqual(self.sent_to_agent(command=["ls", "-l"], input="x"), (["ls", "-l"], "x"))  # ASCII: as given
+        # Windows has no sh: said so, and nothing reaches the agent
+        with mock.patch.object(connector_tools.guestfiles, "os_of", lambda cfg: "windows"), \
+                mock.patch.object(DemoPve, "agent_exec") as agent, \
+                self.assertRaises(connector_tools.ToolError) as caught:
+            self.run_tool("run_command", host="demo-pve", vmid=201, command=["echo", "γεια"], reason="r")
+        self.assertIn("outside ASCII (α γ ε ι)", str(caught.exception))
+        agent.assert_not_called()
+
+    def test_what_a_guest_printed_is_read_as_utf8(self):
+        # Proxmox gives the agent's bytes one character a byte: 'καλημέρα' came as 'ÎºÎ±Î»Î·Î¼Î­Ï\x81Î±' (30/11)
+        came = "καλημέρα ok\n".encode("utf-8").decode("latin-1")
+        self.assertEqual(T_pve.agent_text(came), "καλημέρα ok\n")
+        for same in ("", "plain\n", "already καλημέρα", "Windows: " + "Γεια".encode("cp1253").decode("latin-1")):
+            self.assertEqual(T_pve.agent_text(same), same)
+        with mock.patch.object(DemoPve, "get", return_value={"exited": 1, "exitcode": 0, "out-data": came,
+                                                             "err-data": "é".encode().decode("latin-1")}):
+            st = self.pve.agent_exec_status("pve", 201, 1)
+        self.assertEqual((st["out-data"], st["err-data"]), ("καλημέρα ok\n", "é"))
+
+    def test_console_send_says_what_it_cannot_type(self):
+        # the console types as a US keyboard: Greek letters were lost without a word (05/11)
+        with mock.patch.object(connector_tools.screen, "send") as send, \
+                self.assertRaises(connector_tools.ToolError) as caught:
+            self.run_tool("console_send", host="demo-pve", vmid=201, steps=[{"text": "ls"}, {"text": "γεια é"}],
+                          reason="r")
+        self.assertIn("'é' 'α' 'γ' 'ε' 'ι'", str(caught.exception))
+        send.assert_not_called()  # nothing typed at all, not half of it
+
+    def test_a_guest_state_is_read_from_the_guest(self):
+        # right after guest_power answered "done", the guest list still had the old state for ~10 s (09/11, 27/11)
+        real = DemoPve.guests
+        stale = lambda me: [dict(g, status="stopped") if g["vmid"] == 201 else g for g in real(me)]  # noqa: E731
+        with mock.patch.object(DemoPve, "guests", stale):
+            out = self.run_tool("run_command", host="demo-pve", vmid=201, command=["hostname"], reason="r")
+            self.assertEqual(out["exit_code"], 0)
+            self.assertEqual(self.ctx().guest(201)["status"], "running")
+            self.assertEqual(self.ctx().guest(100)["status"], self.status(100))  # a container too
+
+    def test_a_shutdown_that_times_out_says_what_can_be_done(self):
+        timed_out = connector_tools.ToolError("The task failed: VM quit/powerdown failed - got timeout.")
+        with mock.patch.object(connector_tools, "finish", side_effect=timed_out), \
+                self.assertRaises(connector_tools.ToolError) as caught:
+            self.run_tool("guest_power", host="demo-pve", vmid=201, action="shutdown", reason="r")
+        self.assertIn("got timeout", str(caught.exception))
+        self.assertIn("action stop", str(caught.exception))
+        other = connector_tools.ToolError("The task failed: something else.")
+        with mock.patch.object(connector_tools, "finish", side_effect=other), \
+                self.assertRaises(connector_tools.ToolError) as caught:
+            self.run_tool("guest_power", host="demo-pve", vmid=201, action="shutdown", reason="r")
+        self.assertEqual(str(caught.exception), "The task failed: something else.")
 
 
 class FakeRegistry:

@@ -43,7 +43,7 @@ Claude reaches your hosts only through this app, and only as far as each host's 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/access-dark.webp">
-    <img src="docs/img/access-light.webp" width="600" alt="The Claude Access window: the Claude apps connected, and the switches of a host — Read On, Power and Change Ask, the rest Off">
+    <img src="docs/img/access-light.webp" width="600" alt="The Claude Access window: the Claude apps connected, and the switches of a host — Read On, Power and Change Ask, the rest Off — with an hour allowed without asking for guest 101">
   </picture>
   <br>
   <em>The Claude Access window: the Claude apps it connected, and one host's switches.</em>
@@ -62,7 +62,7 @@ key among them, which are not encrypted, only readable by you alone.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/ask-dark.webp">
-    <img src="docs/img/ask-light.webp" width="700" alt="The approval window, framed in warning stripes: Claude Desktop asks to start VM 101, with its reason, and Deny, Allow This Kind for 1 Hour and Allow">
+    <img src="docs/img/ask-light.webp" width="700" alt="The approval window, framed in warning stripes: Claude Desktop asks to start VM 101, with its reason, and Deny, Allow on 101 for 1 Hour and Allow">
   </picture>
   <br>
   <em>An approval window: Claude asks to start a VM and says why. You answer.</em>
