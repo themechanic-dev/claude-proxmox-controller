@@ -2169,10 +2169,13 @@ class ConnectorToolsTest(unittest.TestCase):
                 self.assertRaises(connector_tools.ToolError) as caught:
             self.run_tool("run_command", host="demo-pve", vmid=201, command=["whoami"], user="user", reason="r")
         self.assertIn("Linux guests", str(caught.exception))
-        # the wrapper itself, here: a user the VM does not have is said so (running as one needs root: not here)
-        done = subprocess.run(["sh", "-c", connector_tools.RUN_AS, "sh", "no-such-user-pc", "true"],
-                              capture_output=True, text=True)
-        self.assertEqual((done.returncode, done.stderr.strip()), (125, "There is no user no-such-user-pc in this VM."))
+        # the wrapper itself, here: a user the VM does not have is said so (running as one needs root: not here) —
+        # where there is a POSIX shell (Windows without Git has none: 30/11, a clean Windows 11)
+        if shutil.which("sh"):
+            done = subprocess.run(["sh", "-c", connector_tools.RUN_AS, "sh", "no-such-user-pc", "true"],
+                                  capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stderr.strip()),
+                             (125, "There is no user no-such-user-pc in this VM."))
 
     def sent_to_agent(self, **args):
         """run_command's argv and input as the guest agent was given them."""
