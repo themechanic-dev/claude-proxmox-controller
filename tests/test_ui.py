@@ -28,7 +28,7 @@ if QApplication is not None:
     from proxmox_controller.core import updates as updates_core
     from proxmox_controller.ui import update_window
     from proxmox_controller.core.demo import DEMO_HOSTS, DemoPve
-    from proxmox_controller.core.pve import Host, PveError
+    from proxmox_controller.core.pve import ConnectionFailed, Host, PveError
     from proxmox_controller import app as app_module
     import threading
     from proxmox_controller.core import (autoinstall, claude_access, claude_policy, cloudseed, connector_link,
@@ -86,7 +86,8 @@ class UiCase(unittest.TestCase):
         def error(_parent, title, text):
             self.errors.append((title, text))
 
-        self.patches = [mock.patch.object(m, "confirm", confirm) for m in (host_view, guest_dialogs, main_window)]
+        self.patches = [mock.patch.object(m, "confirm", confirm)
+                        for m in (host_view, guest_dialogs, main_window, host_dialog)]
         self.arp = []  # this computer's ARP table, as the tests want it (never the real one)
         self.patches.append(mock.patch.object(host_view.netinfo, "neighbour_lines", lambda: list(self.arp)))
         self.patches += [mock.patch.object(m, "error", error) for m in (host_view, guest_dialogs, host_dialog,
@@ -4270,11 +4271,65 @@ class HostDialogTest(UiCase):
         self.assertIsNone(dlg.result_host)  # a host that does not answer is not saved
         self.assertIn("refused", dlg.status.text())
 
+        self.assertEqual(self.asked, [])  # a refused token: nothing to save anyway
+
         dlg = self.filled(lambda _host: DemoPve(DEMO_HOSTS[0]))
         dlg.test(save_after=True)
         self.assertTrue(wait_until(lambda: dlg.result() == dlg.DialogCode.Accepted))
         self.assertTrue(dlg.status.text().startswith("✓ Connected"))
         self.assertEqual(dlg.result_host.address, "192.0.2.80")
+
+    def test_a_host_that_is_off_can_still_be_saved(self):
+        def unreachable(_host):
+            pve = DemoPve(DEMO_HOSTS[0])
+            pve.request = mock.Mock(side_effect=ConnectionFailed("Could not reach 192.0.2.80:8006 — timed out"))
+            return pve
+
+        self.answer = False
+        dlg = self.filled(unreachable)
+        dlg.test(save_after=True)
+        self.assertTrue(wait_until(lambda: dlg.isEnabled() and dlg.status.text().startswith("✗")))
+        self.assertEqual(self.asked, ["Save without connecting?"])
+        self.assertIsNone(dlg.result_host)  # Cancel: stays open, nothing saved
+        self.assertNotEqual(dlg.result(), dlg.DialogCode.Accepted)
+
+        self.answer = True
+        dlg = self.filled(unreachable)
+        dlg.test(save_after=True)
+        self.assertTrue(wait_until(lambda: dlg.result() == dlg.DialogCode.Accepted))
+        self.assertEqual(dlg.result_host.address, "192.0.2.80")
+
+    def test_wake_on_lan_settings_save_while_the_host_is_off(self):
+        # 30/11, the user's own words: Detect did not find the MAC of his turned-off server, the MAC he pasted was not
+        # taken, and Save did not close the window — it asked the turned-off host first.
+        host = Host(id="h", name="Home", address="192.0.2.80", token_id="root@pam!controller", token_secret="s",
+                    fingerprint="AB:CD")
+        made = []
+        dlg = HostDialog(None, self.runner, lambda h: made.append(h) or DemoPve(DEMO_HOSTS[0]), host)
+        dlg.mac.setText("​MAC: 0C-C4-7A-12-34-56 ")
+        dlg.mac.editingFinished.emit()
+        self.assertEqual(dlg.mac.text(), "0c:c4:7a:12:34:56")  # shown as it will be saved
+        dlg.broadcast.setText("192.0.2.255")
+        dlg.test(save_after=True)
+        self.assertEqual(dlg.result(), dlg.DialogCode.Accepted)  # at once: nothing to ask the host
+        self.assertEqual((dlg.result_host.mac, dlg.result_host.broadcast), ("0c:c4:7a:12:34:56", "192.0.2.255"))
+        self.assertEqual((dlg.result_host.token_secret, dlg.result_host.fingerprint), ("s", "AB:CD"))
+        self.assertEqual(made, [])
+        self.assertEqual(self.errors, [])
+
+        dlg = HostDialog(None, self.runner, lambda h: made.append(h) or DemoPve(DEMO_HOSTS[0]), host)
+        dlg.mac.setText("not a mac")
+        dlg.mac.editingFinished.emit()
+        self.assertEqual(dlg.mac.text(), "not a mac")  # left for the user to see and fix
+        dlg.test(save_after=True)
+        self.assertIn("MAC address", self.errors[-1][1])
+        self.assertIsNone(dlg.result_host)
+
+        dlg = HostDialog(None, self.runner, lambda h: made.append(h) or DemoPve(DEMO_HOSTS[0]), host)
+        dlg.secret.setText("a new secret")  # the token changed: that is tested against the host first
+        dlg.test(save_after=True)
+        self.assertTrue(wait_until(lambda: dlg.result() == dlg.DialogCode.Accepted))
+        self.assertEqual(len(made), 1)
 
 
 class MainWindowTest(UiCase):

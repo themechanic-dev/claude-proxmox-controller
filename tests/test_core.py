@@ -53,6 +53,21 @@ class WolTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wol.normalize_mac(bad)
 
+    def test_mac_as_people_paste_it(self):
+        # 30/11: a MAC pasted into Edit… was refused. Copied from web pages, chats, routers and terminals it comes in
+        # other forms, with invisible characters, or inside the line it was copied from.
+        for text in ("a0b1.c2d3.e4f5", "a0 b1 c2 d3 e4 f5", "​a0:b1:c2:d3:e4:f5﻿", "a0:b1:c2:d3:e4:f5\n",
+                     "a0:b1:c2:d3:e4:f5 ", "MAC: A0-B1-C2-D3-E4-F5", "\tA0-B1-C2-D3-E4-F5\t",
+                     "link/ether a0:b1:c2:d3:e4:f5 brd ff:ff:ff:ff:ff:ff", "ff:ff:ff:ff:ff:ff a0:b1:c2:d3:e4:f5"):
+            self.assertEqual(wol.normalize_mac(text), "a0:b1:c2:d3:e4:f5", text)
+        self.assertEqual(wol.normalize_mac("0:c:29:1:2:3"), "00:0c:29:01:02:03")  # as macOS's arp prints it
+        for bad in ("a0:b1:c2:d3:e4:f5:07",  # 7 parts: not a MAC address, never its first 6
+                    "2B:1E:01:0A:8C:97:D5:65:89:37:E5:74",  # a certificate fingerprint's start
+                    "fe80::a0b1:c2ff:fed3:e4f5", "a0b1c2d3e4f5a6",  # IPv6, a longer hex run
+                    "ff:ff:ff:ff:ff:ff", "00:00:00:00:00:00"):
+            with self.assertRaises(ValueError, msg=bad):
+                wol.normalize_mac(bad)
+
     def test_magic_packet(self):
         p = wol.magic_packet("a0:b1:c2:d3:e4:f5")
         self.assertEqual(len(p), 102)

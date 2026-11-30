@@ -9,9 +9,9 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout
                                QVBoxLayout, QWidget)
 
 from ..core import netinfo, wol
-from ..core.pve import Host, Pve, fetch_fingerprint, normalize_fingerprint, split_address
+from ..core.pve import ConnectionFailed, Host, Pve, fetch_fingerprint, normalize_fingerprint, split_address
 from ..core.store import new_host_id
-from .widgets import button, error, fit_to_width, label
+from .widgets import button, confirm, error, fit_to_width, label
 from .worker import Runner
 
 TOKEN_HELP = ("In the Proxmox web UI: <b>Datacenter → Permissions → API Tokens → Add</b>. User <b>root@pam</b>, "
@@ -80,8 +80,9 @@ class HostDialog(QDialog):
         wform.setVerticalSpacing(8)
         self.mac = QLineEdit(host.mac if host else "")
         self.mac.setPlaceholderText("a0:b1:c2:d3:e4:f5")
-        detect = button("Detect", tooltip="Read it from this computer's network table (open the host's web page "
-                                          "first if it is not found)")
+        self.mac.editingFinished.connect(self._tidy_mac)
+        detect = button("Detect", tooltip="Read it from this computer's network table, while the host is on (open "
+                                          "its web page first if it is not found)")
         detect.clicked.connect(self.detect_mac)
         mrow = QHBoxLayout()
         mrow.setSpacing(8)
@@ -148,9 +149,32 @@ class HostDialog(QDialog):
                 self.mac.setText(mac)
                 self.status.setText(f"Found {mac} for {host}.")
             else:
-                self.status.setText(f"No MAC address known for {host} yet. Open its web page once, then try again.")
+                self.status.setText(
+                    f"No MAC address known for {host}. This computer learns it only while the host answers on the "
+                    "network: while the host is on, open its web page once, then press Detect again. If it is off, "
+                    "type or paste it (from the label of its network card, its BMC/IPMI page or your router's list "
+                    "of devices) and press Save.")
 
         self.runner.run(lambda: netinfo.mac_for(host), done)
+
+    def _tidy_mac(self) -> None:
+        """A pasted MAC address shown as it will be saved (a0:b1:c2:d3:e4:f5); left as it is when none is in it."""
+        text = self.mac.text()
+        if not text.strip():
+            return
+        try:
+            tidy = wol.normalize_mac(text)
+        except ValueError:
+            return
+        if tidy != text:
+            self.mac.setText(tidy)
+
+    def _connection_unchanged(self, h: Host) -> bool:
+        """Only the name or the Wake-on-LAN fields changed: nothing to test against the host, which may be off —
+        that is when a MAC address is set (30/11: Save asked the turned-off host first and never closed)."""
+        old = self.host
+        return old is not None and (h.address, h.token_id, h.token_secret, normalize_fingerprint(h.fingerprint)) == \
+            (old.address, old.token_id, old.token_secret, normalize_fingerprint(old.fingerprint))
 
     def build(self) -> Host | str:
         name, addr = self.name.text().strip(), self.address.text().strip()
@@ -169,7 +193,7 @@ class HostDialog(QDialog):
             try:
                 mac = wol.normalize_mac(mac)
             except ValueError:
-                return "The MAC address looks like a0:b1:c2:d3:e4:f5."
+                return "No MAC address was found in the MAC address field. It looks like a0:b1:c2:d3:e4:f5."
         return Host(id=self.host.id if self.host else new_host_id(), name=name or addr, address=addr,
                     token_id=self.token_id.text().strip(), token_secret=self.secret.text().strip(),
                     fingerprint=self.fp_value, mac=mac, broadcast=self.broadcast.text().strip() or "255.255.255.255",
@@ -180,6 +204,10 @@ class HostDialog(QDialog):
         if isinstance(h, str):
             error(self, "Host", h)
             return
+        if save_after and self._connection_unchanged(h):
+            self.result_host = h
+            self.accept()
+            return
         pve = self.make_client(h)
         self.status.setText("Testing the connection…")
         self.setEnabled(False)
@@ -188,6 +216,12 @@ class HostDialog(QDialog):
             self.setEnabled(True)
             if err is not None:
                 self.status.setText(f"✗ {err}")
+                if save_after and isinstance(err, ConnectionFailed) and confirm(
+                        self, "Save without connecting?",
+                        f"{h.name} did not answer — it may be turned off. The settings can be saved now; the app "
+                        f"connects once the host is on.\n\n{err}", "Save Anyway"):
+                    self.result_host = h
+                    self.accept()
                 return
             version, nodes = data
             self.status.setText(f"✓ Connected — Proxmox VE {version.get('version', '?')}, "
