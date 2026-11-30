@@ -128,16 +128,29 @@ def fetch_fingerprint(address: str, timeout: float = 8.0) -> str:
 
 
 
-def agent_text(text: str) -> str:
+def agent_text(text: str, codepage=None) -> str:
     """What a program printed inside a VM. Proxmox reads the guest agent's bytes one character a byte (Latin-1), so
     UTF-8 came as 'ÎºÎ±Î»Î·' for 'καλη' (measured 13/11 and 30/11, Ubuntu 26.04): read again as UTF-8 when it is
-    that. Anything else — a Windows code page — is left as it came."""
+    that. Otherwise, in `codepage()` when given — a Windows guest's console code page, which its programs print in
+    (737 on a Windows in el-GR: 'Τρίτη' came as '\x92¨å«\x9e', measured 01/12); asked only for such text. Else it is
+    left as it came."""
     if not text or text.isascii():
         return text
     try:
-        return text.encode("latin-1").decode("utf-8")
-    except (UnicodeEncodeError, UnicodeDecodeError):
+        raw = text.encode("latin-1")
+    except UnicodeEncodeError:
         return text
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    page = codepage() if codepage is not None else None
+    if page:
+        try:
+            return raw.decode(f"cp{int(page)}")
+        except (LookupError, UnicodeDecodeError, ValueError):
+            pass
+    return text
 
 
 def backup_kind(b: dict) -> str:
@@ -723,10 +736,11 @@ class Pve:
         data = self.request("POST", f"/nodes/{q(node)}/qemu/{int(vmid)}/agent/exec", params, as_json=True) or {}
         return int(data["pid"])
 
-    def agent_exec_status(self, node: str, vmid: int, pid: int) -> dict:
+    def agent_exec_status(self, node: str, vmid: int, pid: int, codepage=None) -> dict:
         """{"exited": 0|1, "exitcode", "out-data", "err-data", "out-truncated", "err-truncated", …}. A busy guest agent
         that does not answer in time ("qga command 'guest-exec-status' failed - got timeout") is asked again — the
-        program goes on inside the VM meanwhile (measured 27/11 on VMs 100 and 300 under heavy tests)."""
+        program goes on inside the VM meanwhile (measured 27/11 on VMs 100 and 300 under heavy tests). The output is
+        read as agent_text does, with `codepage` for text that is not UTF-8."""
         for attempt in range(AGENT_STATUS_TRIES):
             try:
                 st = self.get(f"/nodes/{q(node)}/qemu/{int(vmid)}/agent/exec-status", pid=int(pid)) or {}
@@ -737,8 +751,21 @@ class Pve:
                 time.sleep(AGENT_STATUS_WAIT_S)
         for key in ("out-data", "err-data"):
             if isinstance(st.get(key), str):
-                st[key] = agent_text(st[key])
+                st[key] = agent_text(st[key], codepage)
         return st
+
+    def agent_codepage(self, node: str, vmid: int, timeout: float = 10.0) -> int | None:
+        """A Windows guest's console code page (`chcp`: 737 on a Windows in el-GR, 437 in en-US), which its programs
+        print in when not in UTF-8 — see agent_text. None when it cannot be told."""
+        pid = self.agent_exec(node, vmid, ["cmd.exe", "/c", "chcp"])
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            st = self.agent_exec_status(node, vmid, pid)
+            if st.get("exited"):
+                found = re.search(r"(\d{3,5})\s*$", str(st.get("out-data", "")).strip())  # (its words follow the
+                return int(found.group(1)) if found else None                            # system's language)
+            time.sleep(0.2)
+        return None
 
     def agent_ping(self, node: str, vmid: int) -> bool:
         """Whether the VM's QEMU guest agent answers now."""

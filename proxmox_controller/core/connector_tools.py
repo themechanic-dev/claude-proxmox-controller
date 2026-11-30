@@ -1879,6 +1879,28 @@ def _exec_words(ctx: Context, a: dict):
         [f"With {len(a['input'])} characters of input"] if a.get("input") else [])
 
 
+CODEPAGES: dict[tuple[str, int], int | None] = {}  # (host id, vmid) → a Windows guest's console code page
+
+
+def _console_codepage(ctx: Context, g: dict):
+    """For agent_text: the console code page of a Windows guest — what its programs print in when their output is not
+    UTF-8 (737 for Greek, 437 for US English) — asked once for each VM (`chcp`, through the guest agent) and only
+    when such output comes. None for other guests, or when it cannot be told."""
+    key = (ctx.host.id, int(g["vmid"]))
+
+    def page():
+        if key not in CODEPAGES:
+            CODEPAGES[key] = None
+            try:
+                reader = ctx.admin or ctx.pve
+                if guestfiles.os_of(reader.guest_config(g["node"], "qemu", g["vmid"])) == "windows":
+                    CODEPAGES[key] = ctx.pve.agent_codepage(g["node"], g["vmid"])
+            except (PveError, ValueError, KeyError):
+                pass
+        return CODEPAGES[key]
+    return page
+
+
 def _exec(ctx: Context, a: dict):
     g = ctx.guest(a["vmid"])
     if g["type"] != "qemu":
@@ -1906,8 +1928,9 @@ def _exec(ctx: Context, a: dict):
     command, text = ascii_transport(command, text)
     pid = ctx.pve.agent_exec(g["node"], g["vmid"], command, text)
     end = time.monotonic() + min(int(a.get("timeout_s", 60)), EXEC_WAIT_S)
+    page = _console_codepage(ctx, g)
     while True:
-        st = ctx.pve.agent_exec_status(g["node"], g["vmid"], pid)
+        st = ctx.pve.agent_exec_status(g["node"], g["vmid"], pid, codepage=page)
         if st.get("exited"):
             return {"exit_code": st.get("exitcode"), "stdout": st.get("out-data", ""), "stderr": st.get("err-data", ""),
                     **({"output_truncated": True} if st.get("out-truncated") or st.get("err-truncated") else {})}

@@ -2286,6 +2286,55 @@ class ConnectorToolsTest(unittest.TestCase):
             st = self.pve.agent_exec_status("pve", 201, 1)
         self.assertEqual((st["out-data"], st["err-data"]), ("καλημέρα ok\n", "é"))
 
+    def test_what_a_windows_guest_printed_is_read_in_its_code_page(self):
+        # 01/12, a Windows 11 in el-GR (console code page 737): 'Τρίτη 1 Δεκεμβρίου' came as '\x92¨å«\x9e 1 …'
+        came = "Τρίτη 1 Δεκεμβρίου\r\n".encode("cp737").decode("latin-1")
+        asked = []
+
+        def page():
+            asked.append(1)
+            return 737
+
+        self.assertEqual(T_pve.agent_text(came, page), "Τρίτη 1 Δεκεμβρίου\r\n")
+        self.assertEqual(T_pve.agent_text("καλημέρα".encode().decode("latin-1"), page), "καλημέρα")  # UTF-8 first
+        self.assertEqual(T_pve.agent_text("ok\r\n", page), "ok\r\n")
+        self.assertEqual(len(asked), 1)  # asked only for text that is neither
+        self.assertEqual(T_pve.agent_text(came, lambda: None), came)  # not told: as it came
+        self.assertEqual(T_pve.agent_text(came, lambda: 99999), came)  # (no such code page)
+        # the code page itself: chcp's last number, whatever the words around it (they follow Windows' language)
+        for said, page_ in (("Active code page: 737\r\n", 737),
+                            ("Ενεργή κωδικοσελίδα: 737\r\n".encode("cp737").decode("latin-1"), 737), ("", None)):
+            self.cluster.exec_runs[4241] = {"exited": 1, "exitcode": 0, "out-data": said}
+            with mock.patch.object(DemoPve, "agent_exec", return_value=4241):
+                self.assertEqual(self.pve.agent_codepage("pve", 201), page_)
+        # run_command in a Windows guest: its code page asked once for the VM, and only when such output comes
+        connector_tools.CODEPAGES.clear()
+        self.addCleanup(connector_tools.CODEPAGES.clear)
+        with mock.patch.object(connector_tools.guestfiles, "os_of", lambda cfg: "windows"), \
+                mock.patch.object(DemoPve, "agent_exec", return_value=4242), \
+                mock.patch.object(DemoPve, "agent_codepage", return_value=737) as chcp:
+            for out_data, read in ((came, "Τρίτη 1 Δεκεμβρίου\r\n"), ("plain\r\n", "plain\r\n"),
+                                   (came, "Τρίτη 1 Δεκεμβρίου\r\n")):
+                self.cluster.exec_runs[4242] = {"exited": 1, "exitcode": 0, "out-data": out_data}
+                out = self.run_tool("run_command", host="demo-pve", vmid=201, command=["powershell", "Get-Date"],
+                                    reason="r")
+                self.assertEqual(out["stdout"], read)
+        self.assertEqual(chcp.call_count, 1)
+        connector_tools.CODEPAGES.clear()  # a Linux guest is never asked: its text stays as it came
+        self.cluster.exec_runs[4242] = {"exited": 1, "exitcode": 0, "out-data": came}
+        with mock.patch.object(DemoPve, "agent_exec", return_value=4242), \
+                mock.patch.object(DemoPve, "agent_codepage") as chcp:
+            out = self.run_tool("run_command", host="demo-pve", vmid=201, command=["cat", "x"], reason="r")
+        chcp.assert_not_called()
+        self.assertEqual(out["stdout"], came)
+        # the guest files of a Windows VM read their errors the same way; a Linux VM's are never asked
+        agent = mock.Mock()
+        agent.agent_codepage.return_value = 737
+        win = guestfiles.VmFiles(agent, "pve", 201, "windows", "")
+        self.assertEqual((win.codepage(), win.codepage(), agent.agent_codepage.call_count), (737, 737, 1))
+        self.assertIsNone(guestfiles.VmFiles(agent, "pve", 202, "linux", "").codepage())
+        self.assertEqual(agent.agent_codepage.call_count, 1)
+
     def test_a_busy_guest_agent_is_asked_again(self):
         # 27/11, VMs 100 and 300 under heavy tests: one 'got timeout' stopped the wait while the program went on
         busy = T_pve.PveError("qga command 'guest-exec-status' failed - got timeout", status=500)
@@ -3195,7 +3244,7 @@ class LocalAgent:
         self.all.append(self.procs[pid])
         return pid
 
-    def agent_exec_status(self, node, vmid, pid):
+    def agent_exec_status(self, node, vmid, pid, codepage=None):
         p = self.procs.get(pid)
         if p is None:
             raise PveError("Agent error: PID ld does not exist")

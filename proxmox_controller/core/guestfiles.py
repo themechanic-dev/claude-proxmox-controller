@@ -38,6 +38,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Callable, Iterable
 
 from . import procs, ssh
+from .pve import PveError
 
 PART = 45 * 1024           # file-write takes 60 KiB of base64: 45 KiB of data
 READ = 16 * 1024 * 1024    # file-read gives at most 16 MiB a call
@@ -876,6 +877,17 @@ class VmFiles:
 
     def __init__(self, pve, node: str, vmid: int, os_name: str, address: str):
         self.pve, self.node, self.vmid, self.os_name, self.address = pve, node, int(vmid), os_name, address
+        self._codepage: list = []  # a Windows guest's console code page, once asked (its errors come in it)
+
+    def codepage(self) -> int | None:
+        if self.os_name != "windows":
+            return None
+        if not self._codepage:
+            try:
+                self._codepage.append(self.pve.agent_codepage(self.node, self.vmid))
+            except PveError:
+                self._codepage.append(None)
+        return self._codepage[0]
 
     # -- the agent
     def start(self, argv: list[str]) -> int:
@@ -884,7 +896,7 @@ class VmFiles:
     def wait(self, pid: int, cancel: threading.Event | None = None, timeout: float | None = None) -> dict:
         end = None if timeout is None else time.monotonic() + timeout
         while True:
-            st = self.pve.agent_exec_status(self.node, self.vmid, pid)
+            st = self.pve.agent_exec_status(self.node, self.vmid, pid, codepage=self.codepage)
             if st.get("exited"):
                 return st
             if cancel is not None and cancel.is_set():
@@ -996,7 +1008,7 @@ class VmFiles:
             if cancel.is_set():
                 self.kill(pid)
                 raise Cancelled()
-            st = self.pve.agent_exec_status(self.node, self.vmid, pid)
+            st = self.pve.agent_exec_status(self.node, self.vmid, pid, codepage=self.codepage)
             if st.get("exited"):
                 return channel.reached.is_set(), st
             if deadline is not None and time.monotonic() > deadline:
