@@ -381,6 +381,7 @@ class Connector(QObject):
             host = info["host"]
             entry["host"] = host.name
             ctx = Context(host=host, pve=self.make_client(info["claude"]), admin=self.make_client(host),
+                          **({"wake": lambda mac, broadcast: None} if self.win.demo else {}),  # (no packet sent)
                           kinds=not_off(info["switches"]),  # (before the words: they say what will be done)
                           remember=lambda disc: self.on_gui(lambda: self.win.remember_setup_disc(disc)))
             if info["state"] == OFF:  # refused — but the log says what was tried, in words, when it can
@@ -476,7 +477,11 @@ class Connector(QObject):
             if ready and hours:
                 one["hours_given"] = hours
             out.append(one)
-        return {"hosts": out, "note": "off: refused · ask: the user approves each request · on: done at once. "
+        demo = {"demo": True, "demo_note": "DEMO MODE: these are the pretend hosts of Proxmox Controller's demo — "
+                                         "nothing here is real, and nothing reaches a network or a server."} \
+            if self.win.demo else {}
+        return {**demo, "hosts": out,
+                "note": "off: refused · ask: the user approves each request · on: done at once. "
                                       "hours_given: what the user allowed without asking until a time (local), for "
                                       "those guests only — any other guest is asked about. A host whose Claude access "
                                       "is not set up cannot be used (the user sets it up in Proxmox Controller → "

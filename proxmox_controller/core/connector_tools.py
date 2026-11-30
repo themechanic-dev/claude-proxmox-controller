@@ -2490,7 +2490,7 @@ def access_markdown() -> str:
 
 INSTRUCTIONS = (
     "Proxmox Controller lets you manage the user's Proxmox VE hosts. Call list_hosts first: it gives each host's id "
-    "and, per kind of request (read, power, change, destroy, host, console, commands, host_commands), whether it is "
+    "and, per kind of request (read, power, change, destroy, host, console, commands, files, host_commands), whether it is "
     "off, ask or on. "
     "'ask' means the user approves each request in a window of the app (it may take a while, and they may deny it); "
     "'off' means it will be refused — tell the user instead of trying another way. Every request other than reading "

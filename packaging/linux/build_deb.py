@@ -5,7 +5,8 @@ everything newer), with the Python environment that runs it:
 
 It needs PyInstaller in that environment (pip install pyinstaller, beside requirements.txt) and dpkg-deb. Steps:
   1. PyInstaller: dist/linux/pyinstaller/proxmox-controller/ — the app with its own Python and Qt;
-  2. the package's tree: /opt/proxmox-controller (the app), /usr/bin/proxmox-controller, the menu entry and icons;
+  2. the package's tree: /opt/proxmox-controller (the app), /usr/bin/proxmox-controller and
+     /usr/bin/proxmox-controller-mcp (the bridge, for the Claude plugin), the menu entry and icons;
   3. dpkg-deb: dist/linux/proxmox-controller_<version>_amd64.deb, and its SHA-256.
 
 The package needs virt-viewer (the SPICE console: apt installs it with the app), GStreamer (recording a console:
@@ -94,6 +95,10 @@ def tree(frozen: Path, stage: Path) -> None:
     shutil.copytree(frozen, stage / "opt" / PACKAGE, symlinks=True)
     (stage / "usr" / "bin").mkdir(parents=True)
     os.symlink(f"../../opt/{PACKAGE}/{PACKAGE}", stage / "usr" / "bin" / PACKAGE)
+    bridge = stage / "usr" / "bin" / f"{PACKAGE}-mcp"  # the Claude plugin's command, the same name on Windows
+    bridge.write_text(f"#!/bin/sh\n# The connector's bridge, as Claude starts it.\nexec /usr/bin/{PACKAGE} --mcp\n",
+                      encoding="utf-8")
+    bridge.chmod(0o755)
     apps = stage / "usr" / "share" / "applications"
     apps.mkdir(parents=True)
     (apps / f"{APP_ID}.desktop").write_text(desktop_text(), encoding="utf-8")

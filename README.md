@@ -55,6 +55,17 @@ Claude never sees a password: where one is needed, the app asks **you** for it i
 logged with the reason Claude gave. Claude's token on each host holds only the Proxmox privileges its open switches
 need. The full list of tools is in [docs/claude-access.md](docs/claude-access.md).
 
+**Connecting Claude.** In the app, Claude Access → **Connect** adds the connector to Claude Desktop (and Cowork) and
+to Claude Code. For Claude Code there is also a plugin, with the connector and a skill on how to use it — press
+**Disconnect** for Claude Code in the app first, or each tool shows twice:
+
+```
+/plugin install proxmox-controller --marketplace themechanic-dev/claude-proxmox-controller
+```
+
+No Proxmox server yet? `proxmox-controller --demo` starts two pretend hosts, already set up for Claude: try every
+tool on them. Claude is told they are pretend, and nothing reaches a network or a server.
+
 The switches govern Claude as it works through this app. A program that runs as you on your computer (Claude Code
 with a shell of its own, too) is outside them: it can read the app's files — the hosts' API tokens and the app's SSH
 key among them, which are not encrypted, only readable by you alone.
@@ -107,7 +118,7 @@ Everything works without Claude too:
   package brings virt-viewer with it):
 
   ```bash
-  sudo apt install ./proxmox-controller_1.2.0_amd64.deb
+  sudo apt install ./proxmox-controller_1.3.0_amd64.deb
   ```
 
 - **Ubuntu / Debian, from its apt repository** — it then updates with the rest of the system:

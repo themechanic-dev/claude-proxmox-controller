@@ -34,7 +34,7 @@ def tool_error(text: str) -> dict:
 
 
 def wait_tool() -> dict:
-    return {"name": WAIT_TOOL,
+    return {"name": WAIT_TOOL, "title": "Wait for a request",
             "description": ("Go on waiting for a request that came back with status 'waiting' (the user has not "
                             "answered its approval window yet, or its work is still going): gives that request's "
                             "answer when there is one, or 'waiting' again after about 45 seconds — then call this "
@@ -43,7 +43,8 @@ def wait_tool() -> dict:
                             "properties": {"request": {"type": "string",
                                                        "description": "The id the 'waiting' answer gave."}},
                             "required": ["request"], "additionalProperties": False},
-            "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True,
+            "annotations": {"title": "Wait for a request", "readOnlyHint": True, "destructiveHint": False,
+                            "idempotentHint": True,
                             "openWorldHint": False}}
 
 
@@ -67,14 +68,67 @@ class Job:
         self.done = threading.Event()
 
 
+# Each tool's title, and whether it only reads (readOnlyHint) or may change or delete what is there (destructiveHint)
+# — decided tool by tool, for the Claude apps' confirmations and for Anthropic's directory, which asks for all three
+# (30/11). A switch's kind does not say it alone: a console screenshot only reads, typing into a console may do
+# anything, a new VM only adds.
+ANNOTATIONS: dict[str, tuple[str, bool, bool]] = {
+    "list_hosts": ("List hosts", True, False),
+    "host_status": ("Host status", True, False),
+    "list_guests": ("List guests", True, False),
+    "guest_details": ("Guest details", True, False),
+    "list_snapshots": ("List snapshots", True, False),
+    "list_backups": ("List backups", True, False),
+    "list_backup_jobs": ("List backup jobs", True, False),
+    "list_tasks": ("List tasks", True, False),
+    "task_log": ("Task log", True, False),
+    "guest_usage": ("Guest usage", True, False),
+    "list_install_media": ("List install media", True, False),
+    "guest_power": ("Start, shut down or stop a guest", False, True),
+    "bulk_power": ("Start or shut down several guests", False, True),
+    "wake_host": ("Wake the host (Wake-on-LAN)", False, False),
+    "edit_guest": ("Edit a guest's settings", False, True),
+    "grow_disk": ("Grow a guest's disk", False, True),
+    "take_snapshot": ("Take a snapshot", False, False),
+    "backup_now": ("Back up a guest now", False, False),
+    "create_backup_job": ("Create a backup job", False, True),  # its keep-* settings delete old backups
+    "edit_backup_job": ("Edit a backup job", False, True),
+    "run_backup_job": ("Run a backup job now", False, False),
+    "create_vm": ("Create a VM from an ISO", False, False),
+    "get_cloud_image": ("Download an Ubuntu cloud image", False, False),
+    "create_cloud_vm": ("Create an Ubuntu VM from a cloud image", False, False),
+    "create_container": ("Create a container", False, False),
+    "clone_vm": ("Clone a VM", False, False),
+    "download_iso": ("Download an ISO image", False, False),
+    "restore_backup": ("Restore a backup", False, True),
+    "delete_guest": ("Delete a guest", False, True),
+    "rollback_snapshot": ("Roll back to a snapshot", False, True),
+    "delete_snapshot": ("Delete a snapshot", False, True),
+    "delete_backup_job": ("Delete a backup job", False, True),
+    "delete_backup": ("Delete a backup", False, True),
+    "stop_task": ("Stop a task", False, True),
+    "host_power": ("Shut down or reboot the host", False, True),
+    "console_screenshot": ("Console screenshot", True, False),
+    "console_record": ("Record the console as a video", False, False),  # writes a new file on this computer
+    "console_send": ("Type into the console", False, True),
+    "console_click": ("Click on the console", False, True),
+    "console_type_password": ("Type a password into the console", False, True),
+    "list_guest_files": ("List a guest's files", True, False),
+    "send_files": ("Send files to a guest", False, True),
+    "receive_files": ("Receive files from a guest", False, True),
+    "run_command": ("Run a command in a VM", False, True),
+    "host_command": ("Run a command on the host", False, True),
+    "set_container_root_password": ("Set a container's root password", False, True),
+}
+
+
 def tool_list() -> list[dict]:
     out = []
     for t in TOOLS.values():
-        kind = t.kind if isinstance(t.kind, str) else "change"
-        out.append({"name": t.name, "description": t.description, "inputSchema": t.schema(),
-                    "annotations": {"readOnlyHint": kind == "read",
-                                    "destructiveHint": kind in ("destroy", "host") or callable(t.kind),
-                                    "idempotentHint": kind == "read", "openWorldHint": False}})
+        title, read_only, destructive = ANNOTATIONS[t.name]
+        out.append({"name": t.name, "title": title, "description": t.description, "inputSchema": t.schema(),
+                    "annotations": {"title": title, "readOnlyHint": read_only, "destructiveHint": destructive,
+                                    "idempotentHint": read_only, "openWorldHint": False}})
     out.append(wait_tool())
     return out
 

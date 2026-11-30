@@ -237,10 +237,11 @@ class ClaudeWindow(QDialog):
         self.enabled.blockSignals(True)
         self.enabled.setChecked(on)
         self.enabled.blockSignals(False)
-        if self.win.demo:
-            text = "Demo mode: the connector is not offered to the Claude apps; the pretend hosts can be tried here."
-        elif not self.connector.listening:
+        if not self.connector.listening:
             text = "Another Proxmox Controller window already answers Claude's requests."
+        elif on and self.win.demo:
+            text = ("Demo mode: Claude works with the pretend hosts below — nothing real is touched. Its requests "
+                    "are answered while this app runs, as the switches say.")
         elif on:
             text = "Claude's requests are answered while this app runs, as the switches below say."
         else:
@@ -250,7 +251,7 @@ class ClaudeWindow(QDialog):
                                       (self.desktop_state, self.desktop_btn, claude_connect.desktop_connected())):
             state.setText("Connected" if connected else "Not connected")
             btn.setText("Disconnect" if connected else "Connect")
-            btn.setEnabled(not self.win.demo)
+            btn.setEnabled(not self.win.demo)  # (the demo writes nothing to the Claude apps: the plugin connects)
         self.show_host()
 
     def show_host(self) -> None:

@@ -79,6 +79,11 @@ for n in (16, 24, 32, 48, 64, 128, 256, 512):
         sys.exit(f"Could not write the {n}x{n} icon.")
 PY
 
+# The connector's bridge by the name the Claude plugin starts it with (the .deb and the Windows setup give it too).
+mkdir -p "$HOME/.local/bin"
+printf '#!/bin/sh\nexec %q --mcp\n' "$ROOT/bin/proxmox-controller" > "$HOME/.local/bin/proxmox-controller-mcp"
+chmod 755 "$HOME/.local/bin/proxmox-controller-mcp"
+
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -f -t "$ICONS" || true
 command -v update-desktop-database >/dev/null && update-desktop-database -q "$APPS" || true
 echo "Installed. Open \"Proxmox Controller\" from the app menu and press Add Host…"

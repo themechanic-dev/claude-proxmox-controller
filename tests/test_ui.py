@@ -3487,6 +3487,7 @@ class ConnectorTest(UiCase):
         self.admin = DemoPve(DEMO_HOSTS[0])
         self.secret, _ = claude_access.setup(self.admin, claude_policy.host_switches(self.win.settings, "demo-pve"))
         self.conn.tokens.set("demo-pve", self.secret)
+        self.conn.tokens.set("demo-pc", "")  # (the demo sets both up for Claude: here one is not)
 
     def request(self, tool, wait=True, **args):
         """Claude's request, from a thread of its own as the link server would run it."""
@@ -4156,6 +4157,35 @@ class ConnectorEndToEndTest(UiCase):
                 connector_link.request({}, path=address)
         else:
             self.assertFalse(win.connector.server.path.exists())  # the socket goes with the app
+
+    def test_the_demo_answers_claude_with_pretend_hosts(self):
+        # for anyone without a Proxmox server — Anthropic's directory reviewers among them (30/11): Claude can try the
+        # tools on the demo's pretend hosts, set up and turned on, and is told they are pretend
+        from proxmox_controller.core import connector_link as link
+        win = MainWindow(list(DEMO_HOSTS), DemoPve, demo=True)
+        self.addCleanup(win.close)
+        self.assertTrue(win.connector.listening)
+        self.assertIs(store.SETTINGS_DEFAULTS["claude"].get("enabled"), None)  # the demo's settings are its own
+        def ask(tool, args):  # as the bridge does, off the window's thread (the app answers on it)
+            box = {}
+            threading.Thread(target=lambda: box.update(a=link.request(
+                {"key": tool, "tool": tool, "args": args, "client": "claude-code"}, timeout=30,
+                path=win.connector.server.address)), daemon=True).start()
+            self.assertTrue(wait_until(lambda: "a" in box, 30))
+            return box["a"]["result"]
+
+        hosts = json.loads(ask("list_hosts", {})["content"][0]["text"])
+        self.assertTrue(hosts["demo"])
+        self.assertIn("pretend", hosts["demo_note"])
+        self.assertTrue(all(h["claude_access_set_up"] for h in hosts["hosts"]))
+        answer = ask("list_guests", {"host": "demo-pve"})
+        self.assertFalse(answer.get("isError"))
+        self.assertEqual(len(json.loads(answer["content"][0]["text"])), 5)
+        win.show_claude()
+        self.assertTrue(wait_until(lambda: win.claude_window is not None))
+        self.assertIn("pretend hosts", win.claude_window.status.text())
+        self.assertFalse(win.claude_window.code_btn.isEnabled())  # it writes nothing to the Claude apps: the plugin
+        win.claude_window.close()
 
 
 class ClaudeConnectTest(unittest.TestCase):

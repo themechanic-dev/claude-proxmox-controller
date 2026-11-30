@@ -3,6 +3,7 @@ with more than one, the ☰ menu (top right) switches between them."""
 
 from __future__ import annotations
 
+import copy
 from typing import Callable
 
 from PySide6.QtCore import QPointF, Qt, QTimer
@@ -57,7 +58,7 @@ class MainWindow(QMainWindow):
         self.demo = demo
         self.hosts = hosts
         self.make_client = make_client
-        self.settings = store.load_settings() if not demo else dict(store.SETTINGS_DEFAULTS)
+        self.settings = store.load_settings() if not demo else copy.deepcopy(store.SETTINGS_DEFAULTS)
         self.runner = Runner()
         self.views: dict[str, HostView] = {}
         self.state: dict[str, str] = {}
@@ -69,6 +70,8 @@ class MainWindow(QMainWindow):
         from .connector import Connector, Tokens
         self.connector = Connector(self, make_client, Tokens(demo=demo))
         self.connector.acted.connect(self._claude_acted)
+        if demo:
+            self._demo_claude_access()
 
         self.pages = QStackedWidget()
         self.setCentralWidget(self.pages)
@@ -114,8 +117,8 @@ class MainWindow(QMainWindow):
         self.show_host(self.settings.get("selected_host", ""))
         geometry.restore(self, "main", self.settings)  # the size and screen it was closed on
         QTimer.singleShot(200, self.ping_all)
+        self.connector.start()  # (the demo's too: a socket of this computer, no network)
         if not demo:  # (the demo touches no network)
-            self.connector.start()
             QTimer.singleShot(1500, self._claude_tidy)
             known = updates.kept()  # what the feed said last time: the tab at once, before it is read again
             if updates.newer(known):
@@ -266,6 +269,16 @@ class MainWindow(QMainWindow):
             pve = self.make_client(h)
             self.runner.run(lambda pve=pve: pve.version(),
                             lambda _r, err, hid=h.id: self._set_state(hid, "offline" if err else "online"))
+
+    def _demo_claude_access(self) -> None:
+        """The demo with Claude: turned on, with access set up on each pretend host, so Claude can try every tool on
+        them — for anyone who has no Proxmox server, Anthropic's directory reviewers among them (30/11). Claude is
+        told the hosts are pretend ones; a real Proxmox Controller already running answers instead."""
+        from ..core import claude_access, claude_policy
+        self.settings["claude"] = {"enabled": True}
+        for h in self.hosts:
+            secret, _ = claude_access.setup(self.make_client(h), claude_policy.host_switches(self.settings, h.id))
+            self.connector.tokens.set(h.id, secret)
 
     def _set_state(self, host_id: str, state: str) -> None:
         if state:

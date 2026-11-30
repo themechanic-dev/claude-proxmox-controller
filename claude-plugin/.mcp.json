@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "proxmox-controller": {
+      "command": "proxmox-controller-mcp",
+      "args": ["--mcp"]
+    }
+  }
+}

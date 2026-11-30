@@ -637,6 +637,21 @@ class McpBridgeTest(unittest.TestCase):
         self.assertIn("wait_for_request", init["instructions"])
         self.assertTrue(tools["list_guests"]["annotations"]["readOnlyHint"])
         self.assertTrue(tools["delete_guest"]["annotations"]["destructiveHint"])
+        # Anthropic's directory asks every tool for a title, readOnlyHint and destructiveHint, and names ≤ 64 (30/11)
+        self.assertEqual(set(mcp.ANNOTATIONS), set(connector_tools.TOOLS))  # a new tool is decided, not guessed
+        for name, t in tools.items():
+            a = t["annotations"]
+            self.assertTrue(t["title"] and a["title"] == t["title"] and len(name) <= 64, name)
+            self.assertIsInstance(a["readOnlyHint"], bool)
+            self.assertIsInstance(a["destructiveHint"], bool)
+            self.assertFalse(a["readOnlyHint"] and a["destructiveHint"], name)
+            if name in connector_tools.TOOLS and connector_tools.TOOLS[name].kind in ("destroy", "host"):
+                self.assertTrue(a["destructiveHint"], name)
+            if name in connector_tools.TOOLS and connector_tools.TOOLS[name].kind == "read":
+                self.assertTrue(a["readOnlyHint"], name)
+        self.assertTrue(tools["console_screenshot"]["annotations"]["readOnlyHint"])  # it only looks
+        self.assertTrue(tools["console_send"]["annotations"]["destructiveHint"])  # typing may do anything
+        self.assertFalse(tools["create_vm"]["annotations"]["destructiveHint"])  # a new VM only adds
         self.assertIn("reason", tools["guest_power"]["inputSchema"]["required"])  # every non-read request says why
         self.assertNotIn("reason", tools["list_guests"]["inputSchema"]["properties"])
         self.assertEqual(by_id[3]["result"]["content"][0]["text"], "fine")
@@ -2371,6 +2386,21 @@ class WindowsPackagingTest(unittest.TestCase):
         self.assertIn("Code = 1223", self.iss)
         self.assertIn("MB_RETRYCANCEL, IDCANCEL) = IDRETRY", self.iss)
 
+    def test_the_plugins_command_on_path(self):
+        # the Claude plugin starts `proxmox-controller-mcp`, as on Linux (30/11): the bridge alone, without Qt, in a
+        # folder of its own — the only one the setup puts on PATH, and the uninstaller takes it off again
+        self.assertIn('[os.path.join(ROOT, "bin", "mcp_bridge.py")]', self.spec)
+        self.assertIn('excludes=["tkinter", "PySide6", "shiboken6"]', self.spec)
+        self.assertIn('COLLECT(plugin_bridge, b.binaries, b.datas, name="mcp"', self.spec)
+        self.assertIn('Source: "..\\..\\dist\\pyinstaller\\mcp\\*"; DestDir: "{app}\\mcp"', self.iss)
+        self.assertIn("ChangesEnvironment=yes", self.iss)
+        self.assertIn("Dir := ExpandConstant('{app}\\mcp');", self.iss)
+        self.assertIn("if CurStep = ssPostInstall then\n    SetBridgeOnPath(True);", self.iss)
+        self.assertIn("if CurUninstallStep = usPostUninstall then\n    SetBridgeOnPath(False);", self.iss)
+        self.assertNotIn("{ PATH: {app}", self.iss)  # a brace inside a { } comment ends it: Pascal would break
+        bridge = (Path(__file__).resolve().parents[1] / "bin" / "mcp_bridge.py").read_text(encoding="utf-8")
+        self.assertNotIn("PySide6", bridge.split('"""')[-1])  # (the folder on PATH has no Qt)
+
     def test_signature_in_the_wizard(self):
         self.assertIn("BeveledLabel=HOME LAB · by the mechanic", self.iss)  # the user's signature, on every page
         self.assertTrue(self.iss_bytes.startswith(b"\xef\xbb\xbf"))  # UTF-8 with a BOM, or Inno reads the · wrong
@@ -3373,6 +3403,45 @@ class PackagingTest(unittest.TestCase):
         desktop = build_deb.desktop_text()
         self.assertIn("Exec=/usr/bin/proxmox-controller\n", desktop)
         self.assertNotIn("@ROOT@", desktop)
+
+    def test_the_claude_plugin_agrees_with_the_app(self):
+        # the plugin for Anthropic's directory (30/11): its version is the app's, it starts the command the packages
+        # install, and the marketplace file points at it
+        from proxmox_controller import VERSION
+        root = Path(__file__).resolve().parents[1]
+        plugin = json.loads((root / "claude-plugin" / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual((plugin["name"], plugin["version"]), ("proxmox-controller", VERSION))
+        self.assertEqual(plugin["author"]["name"], "the mechanic")
+        server = json.loads((root / "claude-plugin" / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+        self.assertEqual(server, {"proxmox-controller": {"command": "proxmox-controller-mcp", "args": ["--mcp"]}})
+        market = json.loads((root / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+        self.assertEqual([(p["name"], p["source"]) for p in market["plugins"]], [("proxmox-controller", "./claude-plugin")])
+        for name in ("README.md", "LICENSE", "skills/proxmox-controller/SKILL.md", ".claude-plugin/icon.png"):
+            self.assertTrue((root / "claude-plugin" / name).is_file(), name)
+        readme = (root / "claude-plugin" / "README.md").read_text(encoding="utf-8")
+        self.assertGreaterEqual(len(re.sub(r"```.*?```", "", readme, flags=re.S).split()), 40)  # the directory's least
+        for field in (plugin["name"], plugin["displayName"], plugin["author"]["name"]):
+            self.assertNotIn("claude", field.lower())  # what it works with, never its author or name
+
+    @unittest.skipIf(sys.platform.startswith("win"), "a POSIX shell script")
+    def test_the_plugins_command_in_the_deb(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("build_deb", Path(__file__).resolve().parents[1] / "packaging"
+                                                      / "linux" / "build_deb.py")
+        build_deb = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build_deb)
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        frozen = tmp / "frozen"
+        frozen.mkdir()
+        (frozen / build_deb.PACKAGE).write_text("x")
+        with mock.patch.object(build_deb, "icons", lambda target: None):
+            build_deb.tree(frozen, tmp / "stage")
+        bridge = tmp / "stage" / "usr" / "bin" / "proxmox-controller-mcp"  # the Claude plugin's command
+        self.assertEqual(bridge.read_text(), "#!/bin/sh\n# The connector's bridge, as Claude starts it.\n"
+                                             "exec /usr/bin/proxmox-controller --mcp\n")
+        self.assertEqual(bridge.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(subprocess.run(["sh", "-n", str(bridge)]).returncode, 0)
 
     def test_the_frozen_bridge(self):
         with mock.patch.object(claude_connect.sys, "frozen", True, create=True), \

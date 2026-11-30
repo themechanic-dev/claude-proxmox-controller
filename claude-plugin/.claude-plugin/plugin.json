@@ -1,0 +1,14 @@
+{
+  "name": "proxmox-controller",
+  "displayName": "Proxmox Controller",
+  "version": "1.3.0",
+  "description": "Manage your Proxmox VE servers with Claude through the Proxmox Controller app: virtual machines and containers, consoles, files, snapshots, backups and backup jobs. Every request goes through the app's switches (Off, Ask or On), and Ask shows you a window to approve it.",
+  "author": {
+    "name": "the mechanic",
+    "url": "https://themechanic.store"
+  },
+  "homepage": "https://themechanic.store/controller",
+  "repository": "https://github.com/themechanic-dev/claude-proxmox-controller",
+  "license": "MIT",
+  "keywords": ["proxmox", "proxmox-ve", "virtualization", "homelab", "virtual-machines", "containers", "self-hosted"]
+}

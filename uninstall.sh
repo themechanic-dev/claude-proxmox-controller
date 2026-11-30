@@ -11,6 +11,7 @@ CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
 ICONS="$DATA/icons/hicolor"
 
 rm -f "$DATA/applications/$APP_ID.desktop" "$ICONS/scalable/apps/$APP_ID.svg" "$CONFIG/autostart/$APP_ID.desktop"
+rm -f "$HOME/.local/bin/proxmox-controller-mcp"
 for n in 16 24 32 48 64 128 256 512; do
   rm -f "$ICONS/${n}x${n}/apps/$APP_ID.png"
 done
@@ -19,7 +20,7 @@ command -v update-desktop-database >/dev/null && update-desktop-database -q "$DA
 
 if [ "${1:-}" = "--all" ]; then
   rm -rf "$CONFIG/proxmox-controller" "$DATA/proxmox-controller"
-  echo "Removed the launcher, the icons, the start with the computer, the hosts, their token secrets and the settings."
+  echo "Removed the launcher, the icons, the start with the computer, the bridge's command, the hosts, their token secrets and the settings."
 else
-  echo "Removed the launcher, the icons and the start with the computer (hosts and settings kept)."
+  echo "Removed the launcher, the icons, the start with the computer and the bridge's command (hosts and settings kept)."
 fi

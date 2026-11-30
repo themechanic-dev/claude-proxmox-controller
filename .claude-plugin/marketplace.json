@@ -1,0 +1,15 @@
+{
+  "name": "the-mechanic",
+  "description": "Claude plugins by the mechanic: Proxmox Controller.",
+  "owner": {
+    "name": "the mechanic",
+    "url": "https://themechanic.store"
+  },
+  "plugins": [
+    {
+      "name": "proxmox-controller",
+      "source": "./claude-plugin",
+      "description": "Manage your Proxmox VE servers with Claude through the Proxmox Controller app."
+    }
+  ]
+}

@@ -43,6 +43,8 @@ Compression=lzma2/max
 SolidCompression=yes
 ; the app and its bridges are stopped by the code below, not by Windows' Restart Manager
 CloseApplications=no
+; {app}\mcp goes on PATH (the Claude plugin's command): programs started after the setup see it
+ChangesEnvironment=yes
 
 [Messages]
 ; the signature, low on the left of every page of the wizard
@@ -54,6 +56,8 @@ Name: "virtviewer"; Description: "Install virt-viewer, the SPICE console — sou
 
 [Files]
 Source: "..\..\dist\pyinstaller\{#AppName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; the bridge alone, the only folder on PATH: `proxmox-controller-mcp` for the Claude plugin, as on Linux
+Source: "..\..\dist\pyinstaller\mcp\*"; DestDir: "{app}\mcp"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 ; The app's own AppUserModelID, as the app sets it: a pinned taskbar button is the app's
@@ -133,11 +137,81 @@ begin
     Result := 'Its installer stopped (code ' + IntToStr(Code) + ').';
 end;
 
+(* PATH: the app's mcp folder in the user's own PATH (an install for all users: the computer's), taken out again
+   by the uninstaller. Only that folder: it holds the bridge alone, so nothing else of the app is found by name. *)
+function PathRoot(): Integer;
+begin
+  if IsAdminInstallMode then
+    Result := HKEY_LOCAL_MACHINE
+  else
+    Result := HKEY_CURRENT_USER;
+end;
+
+function PathKey(): String;
+begin
+  if IsAdminInstallMode then
+    Result := 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+  else
+    Result := 'Environment';
+end;
+
+function WithoutDir(const Path, Dir: String): String;
+var
+  Rest, Entry: String;
+  P: Integer;
+begin
+  { every entry but Dir (any case, with or without its last backslash), and no empty ones }
+  Result := '';
+  Rest := Path;
+  while Rest <> '' do
+  begin
+    P := Pos(';', Rest);
+    if P = 0 then
+    begin
+      Entry := Rest;
+      Rest := '';
+    end
+    else
+    begin
+      Entry := Copy(Rest, 1, P - 1);
+      Rest := Copy(Rest, P + 1, Length(Rest));
+    end;
+    if (Trim(Entry) <> '') and (CompareText(RemoveBackslashUnlessRoot(Trim(Entry)), RemoveBackslashUnlessRoot(Dir)) <> 0) then
+    begin
+      if Result <> '' then
+        Result := Result + ';';
+      Result := Result + Entry;
+    end;
+  end;
+end;
+
+procedure SetBridgeOnPath(Add: Boolean);
+var
+  Path, Dir: String;
+begin
+  Dir := ExpandConstant('{app}\mcp');
+  if not RegQueryStringValue(PathRoot(), PathKey(), 'Path', Path) then
+    Path := '';
+  Path := WithoutDir(Path, Dir);
+  if Add then
+  begin
+    if Path <> '' then
+      Path := Path + ';';
+    Path := Path + Dir;
+  end;
+  if Path = '' then
+    RegDeleteValue(PathRoot(), PathKey(), 'Path')
+  else
+    RegWriteExpandStringValue(PathRoot(), PathKey(), 'Path', Path);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Msi, Why: String;
   Again: Boolean;
 begin
+  if CurStep = ssPostInstall then
+    SetBridgeOnPath(True);
   Msi := ExpandConstant('{tmp}\virt-viewer.msi');
   if (CurStep = ssPostInstall) and FileExists(Msi) then
     { not approved (the approval window closes by itself when nobody answers it: 26/10, while away) or failed:
@@ -184,4 +258,6 @@ begin
     { before the files go: the start-at-login entry and the connector's entries in the Claude apps }
     Exec(ExpandConstant('{app}\{#BridgeExe}'), Args, '', SW_HIDE, ewWaitUntilTerminated, Code);
   end;
+  if CurUninstallStep = usPostUninstall then
+    SetBridgeOnPath(False);
 end;
