@@ -21,6 +21,7 @@ PREFIX = "pvc-setup-"
 SLOTS = ("ide3", "ide1", "ide0", "sata5", "sata4", "sata3")  # CD drives a new VM may take: the first one free
 READY_UPTIME_S = 30 * 60      # no agent will tell: by then the installer has long read the disc
 AGENT_GIVE_UP_S = 3 * 3600    # the agent never answered (its install failed): the disc has done its part anyway
+LOG_MAX = 1 << 20  # boot-prompt.log: begun again past 1 MiB
 BOOT_PROMPT_WAIT_S = 300  # Windows' "Press any key to boot from CD or DVD…" stays ~5 s: ~55 s after a cold start on
                           # the user's host (24/10), ~10 s after a restart — watched for, not guessed
 
@@ -102,9 +103,10 @@ def first_question_wait(kind: str) -> int:
 RUNNING_WAIT_S = 600  # Bulk Start starts guests one after the other, with their boot order's delays
 
 
-def answer_first_question(pve: Pve, node: str, vmid: int, kind: str, poll: float = 2.0) -> bool:
+def answer_first_question(pve: Pve, node: str, vmid: int, kind: str, poll: float = 2.0) -> bool | None:
     """Watches a VM that has just started — or is about to, in a Bulk Start — for its installer's question
-    (FIRST_QUESTIONS) and answers it."""
+    (FIRST_QUESTIONS) and answers it: True when answered, False when it did not come; None when the VM never ran
+    (its start failed in Proxmox — no memory, storage away…): its first start is still to come."""
     end = time.monotonic() + RUNNING_WAIT_S
     while True:  # (its console opens only once it runs)
         try:
@@ -113,11 +115,11 @@ def answer_first_question(pve: Pve, node: str, vmid: int, kind: str, poll: float
         except PveError:
             pass
         if time.monotonic() > end:
-            return False
+            return None
         time.sleep(poll)
     if kind == "windows":
-        return answer_boot_prompt(pve, node, vmid)
-    return autoinstall.answer_question(pve, node, vmid)
+        return bool(answer_boot_prompt(pve, node, vmid))
+    return bool(autoinstall.answer_question(pve, node, vmid))
 
 
 QUESTION_BAND = 0.09   # Windows writes its question in the top 9% of the screen …
@@ -177,12 +179,14 @@ def answer_boot_prompt(pve: Pve, node: str, vmid: int, timeout: float | None = N
     """Presses Enter at Windows' boot question of a VM that has just been started from its installer disc, the
     moment it shows; if it was missed, through the firmware's Boot Manager (screen.answer_prompt). Then answers
     Setup's product key page, which an answer file without a key does not skip. True when the boot question was
-    answered. What it saw goes to boot-prompt.log in the app's data folder (the last watch only)."""
+    answered. What it saw goes to boot-prompt.log in the app's data folder, each line with the VM's number: added to
+    (two VMs may be watched at once — a Bulk Start), and begun again once it passes LOG_MAX bytes."""
     path = store.data_dir() / "boot-prompt.log"
     measured: list[dict] = [{}]
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        out = open(path, "w", encoding="utf-8")
+        big = path.exists() and path.stat().st_size > LOG_MAX
+        out = open(path, "w" if big else "a", encoding="utf-8")
     except OSError:
         out = None
 

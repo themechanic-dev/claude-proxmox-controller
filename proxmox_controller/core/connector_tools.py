@@ -374,13 +374,30 @@ def _watch_first_question(ctx: Context, node: str, vmid: int, kind: str) -> str:
     """The app watches the VM that has just started for its installer's question, in the background (it comes a
     minute or minutes later), with the user's token — part of the approved request (the user's exceptions, 24/10 and
     25/10). Returns what Claude is told."""
-    pve = ctx.admin or ctx.pve
-    threading.Thread(target=lambda: setupdisc.answer_first_question(pve, node, vmid, kind), daemon=True,
+    pve, booted = ctx.admin or ctx.pve, ctx.booted
+
+    def watch():
+        if setupdisc.answer_first_question(pve, node, vmid, kind) is None:  # it never ran: still the first start
+            _unboot(booted, vmid)
+
+    threading.Thread(target=watch, daemon=True,
                      name=f"{'boot-prompt' if kind == 'windows' else 'autoinstall'}-{vmid}").start()
     return (f"the app watches its screen and {setupdisc.FIRST_QUESTIONS[kind]} (within "
             f"{setupdisc.first_question_wait(kind) // 60} minutes"
             + ("; if missed, it tries again through the firmware's Boot Manager" if kind == "windows" else "")
             + "); check with console_screenshot")
+
+
+def _unboot(booted, vmid: int) -> None:
+    """Takes back the mark of a first start that did not happen (the start failed, or the VM never ran): the next
+    start is watched for the installer's question again. Second eye, 01/12: a start that failed inside Proxmox (no
+    memory…) left the mark, and the next start went unwatched — the network boot of 01/12 again."""
+    if booted is None:
+        return
+    try:
+        booted(vmid, False)
+    except Exception:
+        pass  # (the app closing: its settings keep the mark, as they would have anyway)
 
 
 def _power_words(ctx: Context, a: dict):
@@ -402,13 +419,12 @@ def _power(ctx: Context, a: dict):
         ctx.booted(g["vmid"], True)
     try:
         upid = ctx.pve.guest_action(g["node"], g["type"], g["vmid"], a["action"])
-    except Exception:
-        if kind:
-            ctx.booted(g["vmid"], False)
-        raise
-    try:
         done = finish(ctx, g["node"], upid)
-    except ToolError as e:
+    except Exception as e:
+        if kind:
+            _unboot(ctx.booted, g["vmid"])
+        if not isinstance(e, ToolError):
+            raise
         if a["action"] in ("shutdown", "reboot") and "got timeout" in str(e):  # (05/11: said nothing more)
             raise ToolError(f"{e}\n\n{what(g)} did not {'shut down' if a['action'] == 'shutdown' else 'restart'} in "
                             "time: the system inside did not react, or its QEMU guest agent did not answer (Proxmox "
@@ -451,18 +467,19 @@ def _bulk(ctx: Context, a: dict):
             first[g["vmid"]] = (g["node"], kind)
     out = []
     for node, ids in by_node.items():
-        if a["action"] == "start":
-            for vmid in [v for v in ids if v in first]:
-                ctx.booted(vmid, True)
-            try:
+        firsts = [v for v in ids if v in first]
+        for vmid in firsts:
+            ctx.booted(vmid, True)
+        try:
+            if a["action"] == "start":
                 upid = ctx.pve.start_all(node, ids)
-            except Exception:
-                for vmid in [v for v in ids if v in first]:
-                    ctx.booted(vmid, False)
-                raise
-        else:
-            upid = ctx.pve.stop_all(node, ids, int(a.get("timeout_s", 180)), bool(a.get("force_stop", True)))
-        out.append({"node": node, "vmids": ids, **finish(ctx, node, upid, wait=WAIT_S * 3)})
+            else:
+                upid = ctx.pve.stop_all(node, ids, int(a.get("timeout_s", 180)), bool(a.get("force_stop", True)))
+            out.append({"node": node, "vmids": ids, **finish(ctx, node, upid, wait=WAIT_S * 3)})
+        except Exception:
+            for vmid in firsts:  # (one that started all the same is then seen running by the app's page, which
+                _unboot(ctx.booted, vmid)  # watches it as a start from elsewhere)
+            raise
         # (watched from now on: one started earlier in the order whose question went by is helped through the
         # firmware's Boot Manager; one not started yet is waited for)
         said = {str(v): _watch_first_question(ctx, node, v, first[v][1]) for v in ids if v in first}
@@ -1052,7 +1069,7 @@ def _create_vm(ctx: Context, a: dict):
                        "app then presses Enter at 'Press any key to boot from CD or DVD' itself.")
         return out
     if start:
-        out["started"] = finish(ctx, node, ctx.pve.guest_action(node, "qemu", vmid, "start"))["status"]
+        out["started"] = _start_new(ctx, node, vmid)
         # The app answers the boot question itself, with the user's token: it waits only ~5 s, so no approval could
         # come in time (the user's exception, 24/10) — part of this approved request. In the background: it may
         # come a minute later, and a missed one is retried through the firmware's Boot Manager.
@@ -1066,6 +1083,16 @@ def _create_vm(ctx: Context, a: dict):
                    "Done when it shows the desktop" + (" and the guest agent answers (run_command works)"
                                                        if win["virtio"] and win["guest_tools"] else "") + ".")
     return out
+
+
+def _start_new(ctx: Context, node: str, vmid: int) -> str:
+    """Starts a VM just made to install itself (remembered with its first start as come). A start that fails takes
+    that back, so that the next start is watched for the installer's question."""
+    try:
+        return finish(ctx, node, ctx.pve.guest_action(node, "qemu", vmid, "start"))["status"]
+    except Exception:
+        _unboot(ctx.booted, vmid)
+        raise
 
 
 def _create_linux_vm(ctx: Context, a: dict, node: str, p: dict):
@@ -1101,7 +1128,7 @@ def _create_linux_vm(ctx: Context, a: dict, node: str, p: dict):
                        "app then types yes at 'Continue with autoinstall? (yes|no)' itself.")
         return out
     if start:
-        out["started"] = finish(ctx, node, ctx.pve.guest_action(node, "qemu", vmid, "start"))["status"]
+        out["started"] = _start_new(ctx, node, vmid)
         # The app types yes itself, with the user's token (the user's exception, 25/10) — part of this approved
         # request; in the background, as the question comes minutes later
         out["question"] = _watch_first_question(ctx, node, vmid, "ubuntu")
@@ -1879,25 +1906,29 @@ def _exec_words(ctx: Context, a: dict):
         [f"With {len(a['input'])} characters of input"] if a.get("input") else [])
 
 
-CODEPAGES: dict[tuple[str, int], int | None] = {}  # (host id, vmid) → a Windows guest's console code page
+CODEPAGES: dict[tuple, int | None] = {}  # (host id, vmid, name) → a Windows guest's console code page; None: not Windows
 
 
 def _console_codepage(ctx: Context, g: dict):
     """For agent_text: the console code page of a Windows guest — what its programs print in when their output is not
     UTF-8 (737 for Greek, 437 for US English) — asked once for each VM (`chcp`, through the guest agent) and only
-    when such output comes. None for other guests, or when it cannot be told."""
-    key = (ctx.host.id, int(g["vmid"]))
+    when such output comes. None for other guests, or when it cannot be told (asked again the next time then)."""
+    key = (ctx.host.id, int(g["vmid"]), g.get("name", ""))  # (the name too: a VM number may be used again)
 
     def page():
-        if key not in CODEPAGES:
-            CODEPAGES[key] = None
-            try:
-                reader = ctx.admin or ctx.pve
-                if guestfiles.os_of(reader.guest_config(g["node"], "qemu", g["vmid"])) == "windows":
-                    CODEPAGES[key] = ctx.pve.agent_codepage(g["node"], g["vmid"])
-            except (PveError, ValueError, KeyError):
-                pass
-        return CODEPAGES[key]
+        if key in CODEPAGES:
+            return CODEPAGES[key]
+        try:
+            reader = ctx.admin or ctx.pve
+            if guestfiles.os_of(reader.guest_config(g["node"], "qemu", g["vmid"])) != "windows":
+                CODEPAGES[key] = None
+                return None
+            found = ctx.pve.agent_codepage(g["node"], g["vmid"])
+        except Exception:  # (the output is then left as it came, as before)
+            return None
+        if found:
+            CODEPAGES[key] = found
+        return found
     return page
 
 
@@ -2470,7 +2501,8 @@ def _tools() -> list[Tool]:
              _receive_files_words),
         Tool("run_command", "commands", "Run a program inside a running VM through the QEMU guest agent and get its "
              "output (for example [\"systemctl\", \"status\", \"nginx\"], or [\"sh\", \"-c\", \"df -h\"]). It runs "
-             "as root (SYSTEM on Windows) unless user is given.",
+             "as root (SYSTEM on Windows) unless user is given. On a Windows guest whose output is not UTF-8, the app "
+             "also runs `chcp` there once, to read the code page that output is in.",
              {**vm, "command": {"type": "array", "items": {"type": "string"}},
               "user": {"type": "string", "description": "Linux guests: run it as this user of the VM, from their home "
                        "folder with their HOME — so what it makes is theirs, not root's."},

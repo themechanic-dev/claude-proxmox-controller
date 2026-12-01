@@ -1128,6 +1128,9 @@ class ClaudeAccessTest(unittest.TestCase):
             claude_policy.set_switch(settings, "h", "power", "maybe")
 
 
+ToolError_ = connector_tools.ToolError
+
+
 class ConnectorToolsTest(unittest.TestCase):
     """Each tool against the pretend cluster (here with root's token: the switches and the lending are the
     connector's part, tested in the UI tests)."""
@@ -1847,6 +1850,44 @@ class ConnectorToolsTest(unittest.TestCase):
         self.assertNotIn("installer_question", out)
         self.assertEqual(watched, [vmid])
 
+    def test_a_first_start_that_fails_in_proxmox_stays_the_first(self):
+        """Second eye, 01/12: the mark was taken back only when Proxmox refused the start at once; a start whose task
+        failed (no memory, the ISO's storage away…), or a VM that never ran, kept it — and the next start went
+        unwatched, the network boot of VM 332 again."""
+        iso, virtio = "local:iso/Win11_25H2_English_x64.iso", "local:iso/virtio-win.iso"
+        self.cluster.isos += [iso, virtio]
+        out, kept = self.run_with("create_vm", secret="pw", host="demo-pve", name="win-fail", iso=iso,
+                                  profile="win11", virtio_iso=virtio, windows_user="nikos", start=False, reason="r")
+        vmid = out["vmid"]
+        tool = connector_tools.TOOLS["guest_power"]
+        start = connector_tools.check(tool, dict(host="demo-pve", vmid=vmid, action="start", reason="r"))
+        failed = connector_tools.ToolError("The task failed: start failed: cannot allocate memory.")
+        with mock.patch.object(connector_tools, "finish", side_effect=failed), self.assertRaises(ToolError_):
+            tool.run(self.first_start_ctx(kept), start)
+        self.assertFalse(kept[0]["booted"])  # the task failed: still the first start
+        with mock.patch.object(setupdisc, "answer_first_question", lambda *a: None):  # started, but never ran
+            out = tool.run(self.first_start_ctx(kept), start)
+            for t in [t for t in threading.enumerate() if t.name.startswith("boot-prompt-")]:
+                t.join(5)
+        self.assertIn("installer_question", out)
+        self.assertFalse(kept[0]["booted"])
+        # create_vm with start: its own start failing takes its mark back too
+        ctx = self.first_start_ctx(kept)
+        ctx.secret, ctx.remember = "pw", kept.append
+        tool = connector_tools.TOOLS["create_vm"]
+        args = connector_tools.check(tool, dict(host="demo-pve", name="win-fail-2", iso=iso, profile="win11",
+                                                virtio_iso=virtio, windows_user="nikos", start=True, reason="r"))
+        real_finish = connector_tools.finish
+
+        def start_fails(ctx_, node, upid, wait=connector_tools.WAIT_S):
+            if "qmstart" in str(upid):
+                raise failed
+            return real_finish(ctx_, node, upid, wait)
+
+        with mock.patch.object(connector_tools, "finish", start_fails), self.assertRaises(ToolError_):
+            tool.run(ctx, args)
+        self.assertEqual((kept[-1]["kind"], kept[-1]["booted"]), ("windows", False))
+
     def test_a_failed_first_start_stays_the_first_and_bulk_start_answers_it(self):
         iso = "local:iso/ubuntu-24.04.1-live-server-amd64.iso"
         out, kept = self.run_with("create_vm", secret="Srv-Pass-5", host="demo-pve", name="srv-later", iso=iso,
@@ -1872,6 +1913,11 @@ class ConnectorToolsTest(unittest.TestCase):
                 t.join(5)
         self.assertEqual((watched, kept[0]["booted"]), ([vmid], True))
         self.assertIn("types yes", out[0]["installer_questions"][str(vmid)])
+        kept[0]["booted"] = False  # a Bulk Start that fails takes the mark back as well
+        with mock.patch.object(DemoPve, "start_all", side_effect=PveError("start failed")), \
+                self.assertRaises(PveError):
+            bulk.run(self.first_start_ctx(kept), args)
+        self.assertFalse(kept[0]["booted"])
 
     def test_desktop_with_remote_desktop(self):
         image = self.run_tool("get_cloud_image", host="demo-pve", release="24.04", reason="r")["image"]
@@ -3740,6 +3786,18 @@ class UbuntuReleasesTest(unittest.TestCase):
         self.assertEqual(R.offered(every, date(2029, 5, 1)), ["26.04", "28.04"])  # five years on: gone
         self.assertFalse(R.is_lts("25.04") or R.is_lts("26.10") or R.is_lts("x"))
 
+    def test_the_demo_reaches_no_network(self):
+        # 01/12 (second eye): the demo says nothing reaches a network, but its New VM window and list_install_media
+        # read Ubuntu's index from cloud-images.ubuntu.com. With web.OFFLINE (set by `--demo`) nothing is asked.
+        from datetime import date
+        with mock.patch.object(web, "OFFLINE", True), \
+                mock.patch("urllib.request.urlopen", side_effect=AssertionError("the network was reached")):
+            with self.assertRaises(OSError):
+                web.open_url("https://themechanic.store/")
+            self.assertEqual(ubuntu_releases.refresh(now=1000, today=date(2028, 5, 1)), ["24.04", "26.04"])
+        self.assertFalse((self.dir / "ubuntu-releases.json").exists())  # (nothing read, nothing kept)
+        self.assertFalse(web.OFFLINE)  # the app itself: as before
+
     def test_read_once_a_day_and_kept(self):
         from datetime import date
         R, today = ubuntu_releases, date(2028, 5, 1)
@@ -4548,7 +4606,7 @@ class SetupDiscTest(unittest.TestCase):
 
         with mock.patch.object(setupdisc, "RUNNING_WAIT_S", 0), \
                 mock.patch.object(setupdisc, "answer_boot_prompt", lambda *a: self.fail("it never ran")):
-            self.assertFalse(setupdisc.answer_first_question(Stopped(), "pve", 170, "windows", poll=0))
+            self.assertIsNone(setupdisc.answer_first_question(Stopped(), "pve", 170, "windows", poll=0))  # never ran
 
     def setUp(self):
         DemoPve._clusters.clear()

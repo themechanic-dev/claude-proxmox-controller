@@ -14,7 +14,7 @@ from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import QApplication
 
 from . import APP_ID, APP_NAME, VERSION
-from .core import store
+from .core import store, web
 from .core.demo import DEMO_HOSTS, DemoPve
 from .core.pve import Pve
 from .ui import theme
@@ -84,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
         if UnlockDialog().exec() != UnlockDialog.DialogCode.Accepted:
             return 0  # without the password the hosts cannot be reached
     if demo:
+        web.OFFLINE = True  # (its own process: nothing the demo shows needs the internet)
         window = MainWindow([h for h in DEMO_HOSTS], DemoPve, demo=True)
     else:
         window = MainWindow(store.load_hosts(), Pve)

@@ -22,6 +22,9 @@ from .. import VERSION
 
 ROOTS = Path(__file__).resolve().parents[2] / "data" / "certs" / "roots.pem"
 TIMEOUT_S = 10.0
+OFFLINE = False  # the demo: nothing leaves the computer — its New VM window and list_install_media read Ubuntu's
+                 # releases from the copy built in (01/12: they asked cloud-images.ubuntu.com, though the demo says
+                 # it reaches no network)
 
 
 def user_agent() -> str:
@@ -40,5 +43,7 @@ def context() -> ssl.SSLContext:
 
 
 def open_url(url: str, method: str = "GET", timeout: float = TIMEOUT_S):
+    if OFFLINE:
+        raise OSError("The demo reaches no network.")
     return urllib.request.urlopen(urllib.request.Request(url, method=method, headers={"User-Agent": user_agent()}),
                                   timeout=timeout, context=context())

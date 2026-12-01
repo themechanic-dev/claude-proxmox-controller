@@ -38,7 +38,6 @@ from pathlib import Path, PureWindowsPath
 from typing import Callable, Iterable
 
 from . import procs, ssh
-from .pve import PveError
 
 PART = 45 * 1024           # file-write takes 60 KiB of base64: 45 KiB of data
 READ = 16 * 1024 * 1024    # file-read gives at most 16 MiB a call
@@ -885,7 +884,7 @@ class VmFiles:
         if not self._codepage:
             try:
                 self._codepage.append(self.pve.agent_codepage(self.node, self.vmid))
-            except PveError:
+            except Exception:  # (any failure: the messages are left as they came, and the copy goes on)
                 self._codepage.append(None)
         return self._codepage[0]
 
