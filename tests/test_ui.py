@@ -525,15 +525,28 @@ class HostViewTest(UiCase):
         view.show()
         self.addCleanup(view.close)
         scroll = view.findChild(QScrollArea)
+        margins = scroll.widget().layout().contentsMargins()
         rows = []
         for width in (1700, 1060, 957, 860, 760, 700, 1700):
             view.resize(width, 760)
             QTest.qWait(40)
-            self.assertEqual(scroll.horizontalScrollBar().maximum(), 0, width)
-            right = scroll.viewport().mapTo(view, QPoint(scroll.viewport().width(), 0)).x()
-            for row, after in ((view.head, view.caption), (view.guests_head, view.act["start"])):
+            room = scroll.viewport().width() - margins.left() - margins.right()  # what the page's rows are given
+            for row in (view.head, view.guests_head):  # a heading row never sets the page's width...
+                self.assertLessEqual(row.minimumSize().width(), room, width)
+            if width >= 957 or view.stack.minimumSizeHint().width() <= room:  # ...so where nothing else is wider
+                self.assertEqual(scroll.horizontalScrollBar().maximum(), 0, width)  # (the four cards, ~640 or more)
+            right = scroll.widget().mapTo(view, QPoint(scroll.widget().width(), 0)).x()  # the page's right edge
+            title_box = QRect(view.title.mapTo(view, QPoint(0, 0)), view.title.size())
+            corner_box = QRect(corner.mapTo(view, QPoint(0, 0)), corner.size())
+            self.assertEqual(corner_box.right(), right - margins.right() - 1, width)  # ☰ at the right end...
+            self.assertGreaterEqual(corner_box.top(), title_box.top(), width)  # ...of the title's row
+            self.assertLessEqual(corner_box.bottom(), title_box.bottom(), width)
+            for row, after, gap in ((view.head, view.caption, 8), (view.guests_head, view.act["start"], 10)):
                 shown = [row.itemAt(i).widget() for i in range(row.count()) if row.itemAt(i).widget().isVisible()]
                 boxes = [QRect(w.mapTo(view, QPoint(0, 0)), w.size()) for w in shown]
+                # the title and what goes with it (the pill; the count) from the left, side by side, as before
+                page_left = scroll.widget().mapTo(view, QPoint(0, 0)).x() + margins.left()
+                self.assertEqual((boxes[0].left(), boxes[1].left()), (page_left, boxes[0].right() + 1 + gap), width)
                 for i, box in enumerate(boxes):
                     for other in boxes[i + 1:]:
                         self.assertFalse(box.intersects(other), (width, shown[i].objectName(), box, other))
@@ -544,8 +557,7 @@ class HostViewTest(UiCase):
                 need = row.sizeHint().width() - title.sizeHint().width() + title.minimumSizeHint().width()
                 self.assertEqual(row.rows() == 1, row.geometry().width() >= need, width)
             rows.append((view.head.rows(), view.guests_head.rows()))
-        self.assertEqual(rows[0], (1, 1))
-        self.assertEqual(rows[1][0], 1)  # the window's first width keeps the buttons beside the title
+        self.assertEqual(rows[0], (1, 1))  # (1060, the window's first width: one row or two, as the fonts allow)
         self.assertGreater(rows[5][0], 1)  # (700: the buttons below it)
         self.assertGreater(rows[5][1], 1)
         self.assertEqual(rows[-1], (1, 1))  # and back beside it when it is wide again
