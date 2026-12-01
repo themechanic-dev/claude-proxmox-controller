@@ -1693,12 +1693,15 @@ class SetupDiscViewTest(UiCase):
     def test_question_answered_when_a_vm_made_without_starting_is_seen_running(self):
         """01/12 (VM 332): a VM made to install itself without being started, then started with Start, Bulk Start or
         in Proxmox's own web page — the page watches for its installer's question once it sees it running, once.
-        Started long before, it only says so."""
+        Started long before, it only says so. A VM that got the number of one deleted before its first start does
+        not hold the disc: nothing is sent to it (second eye, 01/12)."""
         pve = DemoPve(DEMO_HOSTS[0])
-        for vmid in (161, 162):
-            pve.create_vm("pve", {"vmid": vmid, "name": f"win{vmid}", "scsi0": "local-lvm:8"})
-        discs = [setupdisc.entry("demo-pve", "pve", v, f"local:iso/pvc-setup-{v}-abcdef.iso", "ide3", True,
-                                 kind="windows", booted=False) for v in (161, 162)]
+        discs = []
+        for vmid in (161, 162, 163):
+            volid = setupdisc.upload(pve, "pve", "local", vmid, {"autounattend.xml": b"<x/>"}, "autounattend")
+            held = f"{volid},media=cdrom" if vmid != 163 else "none,media=cdrom"  # (163: another VM, same number)
+            pve.create_vm("pve", {"vmid": vmid, "name": f"win{vmid}", "scsi0": "local-lvm:8", "ide3": held})
+            discs.append(setupdisc.entry("demo-pve", "pve", vmid, volid, "ide3", True, kind="windows", booted=False))
         prefs = {"setup_discs": discs}
         watched = []
 
@@ -1713,15 +1716,18 @@ class SetupDiscViewTest(UiCase):
         with mock.patch.object(setupdisc, "answer_boot_prompt", lambda p, node, vmid: watched.append(vmid) or True):
             view = self.loaded_view(prefs=prefs)
             refreshed(view)
-            self.assertEqual((watched, [d["booted"] for d in discs]), ([], [False, False]))  # stopped: not yet
+            self.assertEqual((watched, [d["booted"] for d in discs]), ([], [False, False, False]))  # stopped: not yet
             self.cluster().guests[161].update(status="running", uptime=20)
             self.cluster().guests[162].update(status="running")  # (the pretend host's uptime: 2 hours)
+            self.cluster().guests[163].update(status="running", uptime=20)
             refreshed(view)
             self.assertTrue(wait_until(lambda: any("VM 161: Enter pressed" in n for n in self.notes)))
+            self.assertTrue(wait_until(lambda: any("VM 162 was started a while ago" in n for n in self.notes)))
             refreshed(view)  # seen running again: not watched twice
+            self.assertTrue(wait_until(lambda: not view.inflight))
         self.assertEqual(watched, [161])
-        self.assertEqual([d["booted"] for d in discs], [True, True])
-        self.assertTrue(any("VM 162 was started a while ago" in n for n in self.notes))
+        self.assertEqual([d["booted"] for d in discs], [True, True, True])
+        self.assertFalse([n for n in self.notes if "VM 163" in n])  # not its disc: no key, no word
         self.assertTrue(self.saved_prefs)
 
 

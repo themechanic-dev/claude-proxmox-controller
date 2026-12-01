@@ -1152,27 +1152,43 @@ class HostView(QWidget):
             self._watch_first_question(*dlg.boot_keys, "ubuntu" if dlg.boot_kind == "ubuntu" else "windows")
         self.refresh()
 
-    def _watch_first_question(self, node: str, vmid: int, kind: str) -> None:
+    def _watch_first_question(self, node: str, vmid: int, kind: str, disc: dict | None = None,
+                              late: bool = False) -> None:
         """Watches a VM that has just started for its installer's question and answers it (setupdisc.FIRST_QUESTIONS):
         Windows' "Press any key to boot from CD or DVD" (it waits only seconds) or Ubuntu's "Continue with
-        autoinstall?"."""
+        autoinstall?". With `disc`, only if the VM still holds that setup disc: one made again with the number of a
+        deleted VM is another VM, and no key goes to its console. `late`: it has run too long for the question to come
+        now — only said."""
         pve = self.client()
-        if kind == "ubuntu":
-            self.notify(f"VM {vmid}: watching its screen for the installer's “Continue with autoinstall?”…")
-            self.runner.run(lambda: autoinstall.answer_question(pve, node, vmid),
-                            lambda answered, err: self.notify(
-                                f"VM {vmid}: yes typed at the installer's question — Ubuntu installs itself now"
-                                if answered and err is None else
-                                f"VM {vmid}: the installer's question was not seen" + (f" ({err})" if err else "") +
-                                " — if its Console shows “Continue with autoinstall? (yes|no)”, type yes there"))
-            return
-        self.notify(f"VM {vmid}: watching its screen for “Press any key to boot from CD or DVD”…")
-        self.runner.run(lambda: setupdisc.answer_boot_prompt(pve, node, vmid),
-                        lambda answered, err: self.notify(
-                            f"VM {vmid}: Enter pressed at the installer's question — Windows Setup runs by itself "
-                            "now" if answered and err is None else
-                            f"VM {vmid}: the installer's question was not seen" + (f" ({err})" if err else "") +
-                            " — if its Console shows “Press any key to boot from CD or DVD”, press a key there"))
+        windows = kind != "ubuntu"
+        question = ("“Press any key to boot from CD or DVD”" if windows else
+                    "the installer's “Continue with autoinstall?”")
+
+        def done(answered, err):
+            if answered and err is None:
+                self.notify(f"VM {vmid}: Enter pressed at the installer's question — Windows Setup runs by itself now"
+                            if windows else f"VM {vmid}: yes typed at the installer's question — Ubuntu installs "
+                            "itself now")
+                return
+            self.notify(f"VM {vmid}: the installer's question was not seen" + (f" ({err})" if err else "") +
+                        (" — if its Console shows “Press any key to boot from CD or DVD”, press a key there" if windows
+                         else " — if its Console shows “Continue with autoinstall? (yes|no)”, type yes there"))
+
+        def watch(ours=True, err=None):
+            if err is not None or not ours:
+                return  # (not the VM the disc was made for, or it could not be told: no key is sent)
+            if late:
+                self.notify(f"VM {vmid} was started a while ago, without the app watching for its installer's question "
+                            "— if its Console still waits at it, answer it there")
+                return
+            self.notify(f"VM {vmid}: watching its screen for {question}…")
+            self.runner.run(lambda: (setupdisc.answer_boot_prompt if windows else autoinstall.answer_question)(
+                pve, node, vmid), done)
+
+        if disc is None:
+            watch()
+        else:
+            self.runner.run(lambda: setupdisc.holds_disc(pve.guest_config(node, "qemu", vmid), disc), watch)
 
     def _watch_first_starts(self) -> None:
         """A VM made to install itself without being started, seen running — started with Start, Bulk Start, or in
@@ -1188,11 +1204,8 @@ class HostView(QWidget):
             setupdisc.mark_booted(discs, self.host.id, g["vmid"])
             if self.on_prefs_changed:
                 self.on_prefs_changed()
-            if int(g.get("uptime") or 0) > setupdisc.first_question_wait(e["kind"]):
-                self.notify(f"VM {g['vmid']} was started a while ago, without the app watching for its installer's "
-                            "question — if its Console still waits at it, answer it there")
-                continue
-            self._watch_first_question(g["node"], g["vmid"], e["kind"])
+            self._watch_first_question(g["node"], g["vmid"], e["kind"], disc=dict(e),
+                                       late=int(g.get("uptime") or 0) > setupdisc.first_question_wait(e["kind"]))
 
     # -- setup discs of new VMs --------------------------------------------------------------------
 

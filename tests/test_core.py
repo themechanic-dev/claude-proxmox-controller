@@ -1814,7 +1814,7 @@ class ConnectorToolsTest(unittest.TestCase):
     def first_start_ctx(self, discs):
         """A context whose app keeps `discs` (the settings' setup_discs) — the first starts the connector asks it."""
         ctx = self.ctx()
-        ctx.awaiting = lambda v: (setupdisc.awaiting_start(discs, "demo-pve", v) or {}).get("kind", "")
+        ctx.awaiting = lambda v: setupdisc.awaiting_start(discs, "demo-pve", v)
         ctx.booted = lambda v, on: setupdisc.mark_booted(discs, "demo-pve", v, on)
         return ctx
 
@@ -1844,6 +1844,20 @@ class ConnectorToolsTest(unittest.TestCase):
         self.assertIn("watches its screen and presses Enter", out["installer_question"])
         # the next start is an ordinary one (Windows is on its disk by then)
         self.run_tool("guest_power", host="demo-pve", vmid=vmid, action="stop", reason="r")
+        # … and a VM that got the number of one deleted before its first start is another VM: no key for it
+        # (second eye, 01/12) — it does not hold the disc
+        kept[0]["booted"] = False
+        cfg = self.cluster.guests[vmid]["cfg"]
+        disc_drive = kept[0]["drive"]
+        held, cfg[disc_drive] = cfg[disc_drive], "none,media=cdrom"
+        _, lines = tool.words(self.first_start_ctx(kept), start)
+        self.assertNotIn("first time", " ".join(lines))
+        out = tool.run(self.first_start_ctx(kept), start)
+        self.assertNotIn("installer_question", out)
+        self.assertEqual(watched, [vmid])
+        self.assertFalse(kept[0]["booted"])  # (its own entry, left to the tidying)
+        self.run_tool("guest_power", host="demo-pve", vmid=vmid, action="stop", reason="r")
+        cfg[disc_drive], kept[0]["booted"] = held, True
         _, lines = tool.words(self.first_start_ctx(kept), start)
         self.assertNotIn("first time", " ".join(lines))
         out = tool.run(self.first_start_ctx(kept), start)

@@ -151,8 +151,8 @@ class MainWindow(QMainWindow):
                          "the token in the Proxmox web interface.", "dim", wrap=True))
         add = button("Add Host…", "suggested")
         add.clicked.connect(lambda: self.add_host())
-        demo = button("Try the Demo", tooltip="Two pretend hosts with guests, backups and tasks: nothing reaches a "
-                                              "network or a server. Claude can try its tools on them too.")
+        demo = button("Try the Demo", tooltip="Two pretend hosts with guests, backups and tasks, kept inside the app: "
+                                              "no Proxmox server needed. Claude can try its tools on them too.")
         demo.clicked.connect(self.start_demo)
         self.demo_btn = demo
         buttons = QHBoxLayout()
@@ -365,11 +365,11 @@ class MainWindow(QMainWindow):
         self.settings.setdefault("setup_discs", []).append(disc)
         self._save_settings()
 
-    def awaiting_start(self, host_id: str, vmid: int) -> str:
-        """For the connector: the question a VM made to install itself asks at its first start, while that start has
-        not come ("" otherwise)."""
+    def awaiting_start(self, host_id: str, vmid: int) -> dict | None:
+        """For the connector: the setup disc of a VM made to install itself, while its first start has not come (a
+        copy: its kind of question, volid and drive)."""
         e = setupdisc.awaiting_start(self.settings.get("setup_discs"), host_id, vmid)
-        return e["kind"] if e else ""
+        return dict(e) if e else None
 
     def mark_booted(self, host_id: str, vmid: int, booted: bool = True) -> None:
         setupdisc.mark_booted(self.settings.get("setup_discs"), host_id, vmid, booted)

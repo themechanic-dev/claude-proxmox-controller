@@ -25,7 +25,7 @@ until you approve it. Every request is written to the app's log.
    ```
 
 No Proxmox server? Open the app and press **Try the Demo** (or start it with `proxmox-controller --demo`): two pretend
-hosts with VMs, containers, backups and tasks, already set up for Claude. Claude is told they are pretend, and nothing reaches a network or a server.
+hosts with VMs, containers, backups and tasks, already set up for Claude. Claude is told they are pretend, and nothing it does there reaches a network or a server.
 
 If you connected Claude Code with the app's own **Connect** button before, press **Disconnect** there for Claude Code:
 the plugin does the same, and both together would show every tool twice.

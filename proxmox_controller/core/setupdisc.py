@@ -88,6 +88,13 @@ def awaiting_start(entries, host_id: str, vmid: int) -> dict | None:
     return None
 
 
+def holds_disc(cfg: dict, e: dict) -> bool:
+    """Whether the VM (its config) is the one the disc was made for: it still holds the disc in its drive. Proxmox
+    gives a deleted VM's number to the next new one, and a disc's entry stays until the next tidying (second eye,
+    01/12: the keys meant for a new Windows VM's installer must never reach another VM's console)."""
+    return bool(e.get("volid")) and str(cfg.get(e.get("drive", ""), "")).split(",")[0] == e["volid"]
+
+
 def mark_booted(entries, host_id: str, vmid: int, booted: bool = True) -> None:
     """Marks the first start of a VM that installs itself as come (False: taken back, the start failed)."""
     for e in entries or []:

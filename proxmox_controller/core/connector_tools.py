@@ -100,9 +100,10 @@ class Context:
     _live: dict = field(default_factory=dict, repr=False)  # vmid → its state read from the guest, once a request
     pointers: dict = field(default_factory=dict, repr=False)  # vmid → (state, mouse), read once a request
     remember: Callable[[dict], None] | None = None  # the app keeps a new VM's setup disc, to take it away when set up
-    # A VM of this host made to install itself without being started: the question its installer asks at the first
-    # start (setupdisc.FIRST_QUESTIONS; "" none) — and the mark that this start came (False: taken back, it failed)
-    awaiting: Callable[[int], str] | None = None
+    # A VM of this host made to install itself without being started: its setup disc's entry (setupdisc.entry: the
+    # question its installer asks at the first start, the disc) or None — and the mark that this start came (False:
+    # taken back, it failed)
+    awaiting: Callable[[int], dict | None] | None = None
     booted: Callable[[int, bool], None] | None = None
 
     def guests(self) -> list[dict]:
@@ -361,8 +362,14 @@ def _first_question(ctx: Context, g: dict, action: str) -> str:
     started since (setupdisc.FIRST_QUESTIONS), or ""."""
     if action != "start" or g.get("type") != "qemu" or ctx.awaiting is None:
         return ""
-    kind = ctx.awaiting(g["vmid"]) or ""
-    return kind if kind in setupdisc.FIRST_QUESTIONS else ""
+    e = ctx.awaiting(g["vmid"])
+    if not e or e.get("kind") not in setupdisc.FIRST_QUESTIONS:
+        return ""
+    try:  # (the VM the disc was made for — not another that got its number since)
+        cfg = (ctx.admin or ctx.pve).guest_config(g["node"], "qemu", g["vmid"])
+    except PveError:
+        return ""
+    return e["kind"] if setupdisc.holds_disc(cfg, e) else ""
 
 
 def _first_question_words(kind: str, who: str = "It") -> str:
@@ -2484,7 +2491,8 @@ def _tools() -> list[Tool]:
         Tool("send_files", "files", "Copy files and folders of the user's computer (whole paths) into a folder of a "
              "running VM or container — names and times kept, folders whole. Fast over the network when the guest "
              "can reach the computer, otherwise through Proxmox (about 1 MB/s). What is there already is not "
-             "replaced unless replace is true. The user sees every path in the approval window.",
+             "replaced unless replace is true. The user sees every path in the approval window. On a Windows guest whose "
+             "messages are not UTF-8, the app also runs `chcp` there once, to read them.",
              {**vm, "paths": {"type": "array", "items": {"type": "string"}},
               "folder": {"type": "string", "description": "The guest's folder it goes into."},
               "owner": {"type": "string", "description": "Linux guests: the user (or user:group) the copied items "
@@ -2493,7 +2501,8 @@ def _tools() -> list[Tool]:
               "replace": {"type": "boolean"}}, ("host", "vmid", "paths", "folder"), _send_files, _send_files_words),
         Tool("receive_files", "files", "Copy files and folders (names) from a folder of a running VM or container into "
              "a folder of the user's computer (a whole path that exists). What is there already is not replaced "
-             "unless replace is true.",
+             "unless replace is true. On a Windows guest whose messages are not UTF-8, the app also runs `chcp` there "
+             "once, to read them.",
              {**vm, "folder": {"type": "string", "description": "The guest's folder they are in."},
               "names": {"type": "array", "items": {"type": "string"}},
               "to": {"type": "string", "description": "The folder of the user's computer they go into."},

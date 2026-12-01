@@ -1,7 +1,7 @@
 """Starting the app.
 
     proxmox-controller            the app
-    proxmox-controller --demo     two pretend hosts; nothing touches the network or the real settings
+    proxmox-controller --demo     two pretend hosts, kept inside the app; the real settings are not touched
 """
 
 from __future__ import annotations
