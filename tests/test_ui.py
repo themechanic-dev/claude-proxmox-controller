@@ -2479,7 +2479,19 @@ class VmDialogTest(UiCase):
         self.assertIn("Windows 10 cannot install itself", dlg.check())
         dlg.edition.setCurrentText("Windows 11 Pro")
         dlg.iso.setCurrentIndex(dlg.iso.findData("local:iso/Win10_22H2_English_x64v1.iso"))
-        dlg.unattended.setChecked(False)  # by hand: a VM like any other
+        dlg.unattended.setChecked(False)  # by hand: a VM like any other — and it stays chosen (second eye #25)
+        dlg.load()
+        self.assertTrue(wait_until(lambda: dlg.isEnabled()))
+        self.assertEqual(dlg.iso.currentData(), "local:iso/Win10_22H2_English_x64v1.iso")  # a reload (a node change)
+        dlg.from_cloud.setChecked(True)
+        dlg.from_iso.setChecked(True)
+        self.assertEqual(dlg.iso.currentData(), "local:iso/Win10_22H2_English_x64v1.iso")  # Cloud → ISO again
+        dlg.unattended.setChecked(True)  # to install itself: a reload moves to Windows 11 (and Create refuses 10)
+        dlg.load()
+        self.assertTrue(wait_until(lambda: dlg.isEnabled()))
+        self.assertEqual(dlg.iso.currentData(), "local:iso/Win11_25H2_English_x64.iso")
+        dlg.iso.setCurrentIndex(dlg.iso.findData("local:iso/Win10_22H2_English_x64v1.iso"))
+        dlg.unattended.setChecked(False)
         dlg.create()
         self.assertTrue(wait_until(lambda: dlg.result() == dlg.DialogCode.Accepted))
         self.assertEqual(self.cluster().guests[103]["cfg"]["ide2"],

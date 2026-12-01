@@ -530,11 +530,13 @@ class CreateVmDialog(_Busy, QDialog):
     def _pick_windows_iso(self) -> None:
         """Windows: the ISO image moves to a Windows ISO on the host, where the one chosen is not one (the VirtIO disc
         was once picked by mistake there, in the user's test of 24/10 — the two lists sit one above the other) — not
-        to a Windows 10 one, which sorts first (Win10_… before Win11_…) and is not offered."""
+        to a Windows 10 one, which sorts first (Win10_… before Win11_…) and cannot install itself. One chosen to be
+        installed by hand stays (second eye #25: a reload put Windows 11 in its place, unsaid)."""
         def fits(volid: str) -> bool:
             return looks_like_windows(volid) and not is_windows_10(volid)
 
-        if fits(self.iso.currentData() or ""):
+        current = self.iso.currentData() or ""
+        if fits(current) or (looks_like_windows(current) and not self.unattended.isChecked()):
             return
         found = next((n for n in range(self.iso.count()) if fits(self.iso.itemData(n) or "")), -1)
         if found >= 0:
@@ -657,18 +659,14 @@ class CreateVmDialog(_Busy, QDialog):
             self.hint.setText("On the first start it installs the updates and the guest agent by itself (2–5 "
                               "minutes; it restarts once if an update needs it). The app then deletes its setup disc.")
         elif setup:
-            self.hint.setText(("Windows 11 gets UEFI with Secure Boot and a TPM 2.0. "
-                               if self.profile.currentData() == "win11" else "") +
-                              "No keys, no setup questions: the app presses Enter at “Press any key to boot from CD” "
-                              "and deletes the answer disc (it holds the password) once Windows is ready." +
+            self.hint.setText("Windows 11 gets UEFI with Secure Boot and a TPM 2.0. No keys, no setup questions: the "
+                              "app presses Enter at “Press any key to boot from CD” and deletes the answer disc (it "
+                              "holds the password) once Windows is ready." +
                               ("" if self.virtio.currentData() else " Without the VirtIO disc: slower disk and "
                                "network drivers, and no guest agent."))
-        elif self.profile.currentData() == "win11":
+        elif windows:
             self.hint.setText("Windows 11 gets UEFI with Secure Boot and a TPM 2.0. Without the VirtIO drivers disc "
                               "the disk and network use slower drivers Windows already has (SATA, Intel e1000e).")
-        elif windows:
-            self.hint.setText("Without the VirtIO drivers disc the disk and network use slower drivers Windows "
-                              "already has (SATA, Intel e1000e). With it, load the drivers from that disc during setup.")
         else:
             self.hint.setText("After it starts, open its Console to install the operating system.")
         fit_to_width(self, 600)

@@ -1763,6 +1763,18 @@ class ConnectorToolsTest(unittest.TestCase):
         with self.assertRaises(connector_tools.ToolError):
             self.run_with("create_cloud_vm", secret="pw", **{**args, "name": "srv2", "static_ip": "192.168.1.1"})
 
+    def test_windows_10_by_hand_is_a_vm_like_any_other(self):
+        """Windows 10 cannot install itself (refused in test_windows_that_installs_itself); without windows_user its
+        ISO makes a VM like any other, for a hand install (second eye #25: no test said so)."""
+        iso = "local:iso/Win10_22H2_English_x64v1.iso"
+        self.cluster.isos += [iso]
+        out = self.run_tool("create_vm", host="demo-pve", name="win-10-by-hand", iso=iso, profile="win11",
+                            start=False, reason="r")
+        cfg = self.pve.guest_config("pve", "qemu", out["vmid"])
+        self.assertEqual(cfg["ide2"], f"{iso},media=cdrom")
+        self.assertNotIn("ide3", cfg)  # no answer disc
+        self.assertNotIn("windows", out)
+
     def test_windows_that_installs_itself(self):
         iso, virtio = "local:iso/Win11_25H2_Greek_x64.iso", "local:iso/virtio-win.iso"
         self.cluster.isos += [iso, virtio]
@@ -4944,8 +4956,8 @@ class SetupDiscTest(unittest.TestCase):
         return answered, [p for p in pressed if p], now[0][2], ready[2]
 
     def test_the_question_answered_then_the_key_page(self):
-        """Windows 11 (UEFI): after Enter at the boot question its Setup's key page comes too — still watched and
-        answered (Tab, Enter) now that the page is also watched when the question never showed (second eye #24)."""
+        """Windows 11 (UEFI): after Enter at the boot question its Setup's key page comes — watched and answered
+        (Tab, Enter) through answer_boot_prompt as a whole (second eye #24: no test went through it)."""
         answered, pressed, screen_now, ready = self._boot_then_key_page(True, 25)
         self.assertTrue(answered)
         self.assertEqual(screen_now, ready)  # Setup went on past the key page
