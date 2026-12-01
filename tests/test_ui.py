@@ -2444,10 +2444,19 @@ class VmDialogTest(UiCase):
         self.assertNotIn(103, self.cluster().guests)
 
     def test_windows_by_hand(self):
+        self.client()
+        self.cluster().isos += ["local:iso/virtio-win-0.1.285.iso"]
         dlg = self.dialog()
         dlg.profile.setCurrentIndex(dlg.profile.findData("win11"))
         dlg.unattended.setChecked(False)
         self.assertFalse(self.visible(dlg, dlg.user))  # the old way: its console, by hand
+        # with the VirtIO disc the disk is a VirtIO one, which Setup shows only with its driver (the advice Windows
+        # 10's by-hand hint gave, second eye #28)
+        self.assertEqual(dlg.virtio.currentData(), "local:iso/virtio-win-0.1.285.iso")
+        self.assertIn("Load driver → the VirtIO disc → vioscsi\\w11\\amd64", dlg.hint.text())
+        dlg.virtio.setCurrentIndex(dlg.virtio.findData(""))
+        self.assertNotIn("Load driver", dlg.hint.text())
+        self.assertIn("Without the VirtIO drivers disc", dlg.hint.text())
         dlg.name.setText("win-by-hand")
         dlg.create()
         self.assertTrue(wait_until(lambda: dlg.result() == dlg.DialogCode.Accepted))
@@ -2565,6 +2574,27 @@ class VmDialogTest(UiCase):
         dlg.load()                            # the app's placing, which moves on to Windows 11's, whatever was chosen
         self.assertTrue(wait_until(lambda: dlg.isEnabled()))
         self.assertEqual(dlg.iso.currentData(), w11b)
+
+    def test_microsofts_own_name_of_a_windows_10_iso_is_a_windows_one(self):
+        """Microsoft's own name of a Windows 10 ISO (its Evaluation Center's 19045.….iso, which is_windows_10 knows)
+        has no "win" in it: the user's choice of it stays all the same, as a Win10_… one does — whichever order, on a
+        reload, by hand too (second eye #28: Windows 11's ISO took its place unsaid, and would install itself)."""
+        e10 = "local:iso/19045.2006.220908-0225.22h2_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso"
+        w11 = "local:iso/Win11_25H2_English_x64.iso"
+        self.client()
+        self.cluster().isos += [e10, w11]
+        dlg = self.dialog()
+        dlg.iso.setCurrentIndex(dlg.iso.findData(e10))  # picked in the list (as the user does) while the OS is Linux
+        dlg.iso.activated.emit(dlg.iso.currentIndex())
+        dlg.profile.setCurrentIndex(dlg.profile.findData("win11"))
+        self.assertEqual((dlg.iso.currentData(), dlg.hint.text()), (e10, vm_dialog.WINDOWS_10_BY_HAND))
+        dlg.load()  # a reload (a node change)
+        self.assertTrue(wait_until(lambda: dlg.isEnabled()))
+        self.assertEqual((dlg.iso.currentData(), dlg.hint.text()), (e10, vm_dialog.WINDOWS_10_BY_HAND))
+        dlg.unattended.setChecked(False)  # by hand: a VM like any other, from it
+        dlg.load()
+        self.assertTrue(wait_until(lambda: dlg.isEnabled()))
+        self.assertEqual(dlg.iso.currentData(), e10)
 
     def test_ready_made_ubuntu(self):
         kept = []

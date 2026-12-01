@@ -61,9 +61,10 @@ def is_virtio_disc(volid: str) -> bool:
 
 
 def looks_like_windows(volid: str) -> bool:
-    """An ISO whose name says Windows (Win11_25H2_English_x64.iso, windows-server-2025.iso…)."""
+    """An ISO whose name says Windows (Win11_25H2_English_x64.iso, windows-server-2025.iso…) — Windows 10's too where
+    Microsoft's own name has no "win" in it (19045.2006…CLIENTENTERPRISEEVAL….iso: is_windows_10)."""
     name = volid.rsplit("/", 1)[-1].lower()
-    return "win" in name and not is_virtio_disc(volid)
+    return ("win" in name or is_windows_10(volid)) and not is_virtio_disc(volid)
 
 
 def is_windows_10(text: str) -> bool:

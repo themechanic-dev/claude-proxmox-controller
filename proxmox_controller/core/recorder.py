@@ -7,7 +7,7 @@ recording runs; the app says that one does.
 
 Frames are taken at a steady rate (the last picture again while nothing changes), the sound is kept in step with
 the clock (silence where the guest played none), and both go to the system's own encoder: GStreamer (gst-launch-1.0
-with openh264 or x264) on Linux, Media Foundation on Windows, which every Windows 10/11 has.
+with openh264 or x264) on Linux, Media Foundation on Windows, which every Windows 11 has.
 
 Measured before this was written (10/11/2026, PVE 9.2, a 1920×1080 Ubuntu desktop): a whole screen changing arrives
 about 1.5 times a second (QEMU's limit: Proxmox starts VNC without its lossy mode, so no JPEG), a terminal printing

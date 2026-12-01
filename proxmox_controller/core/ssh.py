@@ -58,7 +58,7 @@ def missing_tools() -> list[str]:
 
 
 def install_hint(platform: str = sys.platform) -> str:
-    if platform.startswith("win"):  # Windows 10 and 11 bring it; it can be taken out
+    if platform.startswith("win"):  # Windows 11 brings it; it can be taken out
         return "Windows: Settings → System → Optional features → OpenSSH Client"
     return "Ubuntu: sudo apt install openssh-client"
 

@@ -681,7 +681,10 @@ class CreateVmDialog(_Busy, QDialog):
                                "network drivers, and no guest agent."))
         elif windows:
             self.hint.setText("Windows 11 gets UEFI with Secure Boot and a TPM 2.0. Without the VirtIO drivers disc "
-                              "the disk and network use slower drivers Windows already has (SATA, Intel e1000e).")
+                              "the disk and network use slower drivers Windows already has (SATA, Intel e1000e)." +
+                              (" With it, Setup shows the disk once you load its driver: Load driver → the VirtIO "
+                               "disc → vioscsi\\w11\\amd64 (2k22 or 2k25 for Server)."
+                               if self.virtio.currentData() else ""))
         else:
             self.hint.setText("After it starts, open its Console to install the operating system.")
         fit_to_width(self, 600)
