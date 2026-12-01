@@ -1677,6 +1677,12 @@ class SetupDiscViewTest(UiCase):
             self.assertTrue(wait_until(lambda: any("was not seen" in n for n in self.notes)))
         view.remember_setup_disc({"node": "pve", "vmid": 201, "volid": "local:iso/x.iso"})
         self.assertEqual(view.prefs["setup_discs"][0]["host"], "demo-pve")
+        old = setupdisc.entry("demo-pve", "pve", 202, "local:iso/pvc-setup-202-0ld0ld.iso", "ide3", True,
+                              kind="windows", booted=False)  # a VM deleted before its first start …
+        view.prefs["setup_discs"].append(old)
+        view.remember_setup_disc(setupdisc.entry("", "pve", 202, "local:iso/pvc-setup-202-n3wn3w.iso", "ide3", True,
+                                                 kind="windows", booted=False))  # … and made again
+        self.assertEqual((old["booted"], view.prefs["setup_discs"][-1]["booted"]), (True, False))
 
     def test_yes_after_ubuntu_starts(self):
         view = self.loaded_view(prefs={})
@@ -1694,16 +1700,27 @@ class SetupDiscViewTest(UiCase):
         """01/12 (VM 332): a VM made to install itself without being started, then started with Start, Bulk Start or
         in Proxmox's own web page — the page watches for its installer's question once it sees it running, once.
         Started long before, it only says so. A VM that got the number of one deleted before its first start does
-        not hold the disc: nothing is sent to it (second eye, 01/12)."""
+        not hold the disc: nothing is sent to it (second eye, 01/12). Two entries of one number (a VM made again
+        before the tidying): only the held one is answered (#3). A config that cannot be read: nothing is marked, and
+        the next refresh tries again."""
         pve = DemoPve(DEMO_HOSTS[0])
         discs = []
-        for vmid in (161, 162, 163):
+        for vmid in (161, 162, 163, 164, 165):
             volid = setupdisc.upload(pve, "pve", "local", vmid, {"autounattend.xml": b"<x/>"}, "autounattend")
             held = f"{volid},media=cdrom" if vmid != 163 else "none,media=cdrom"  # (163: another VM, same number)
             pve.create_vm("pve", {"vmid": vmid, "name": f"win{vmid}", "scsi0": "local-lvm:8", "ide3": held})
+            if vmid == 164:  # (a deleted VM's entry first, still waiting)
+                discs.append(setupdisc.entry("demo-pve", "pve", vmid, "local:iso/pvc-setup-164-0ld0ld.iso", "ide3",
+                                             True, kind="windows", booted=False))
             discs.append(setupdisc.entry("demo-pve", "pve", vmid, volid, "ide3", True, kind="windows", booted=False))
         prefs = {"setup_discs": discs}
         watched = []
+        real_config, unreadable = DemoPve.guest_config, {165}
+
+        def config(self_, node, kind, vmid):
+            if vmid in unreadable:  # (for a while: the host did not answer in time)
+                raise PveError("timed out")
+            return real_config(self_, node, kind, vmid)
 
         def refreshed(view):
             # nothing in flight first (a tidying still running would make the next step skip it: no sign to wait for)
@@ -1713,20 +1730,27 @@ class SetupDiscViewTest(UiCase):
             # (the discs are tidied in the same step, just before: once that ran, the watching was decided)
             self.assertTrue(wait_until(lambda: view.discs_at and not view.discs_inflight))
 
-        with mock.patch.object(setupdisc, "answer_boot_prompt", lambda p, node, vmid: watched.append(vmid) or True):
+        with mock.patch.object(setupdisc, "answer_boot_prompt", lambda p, node, vmid: watched.append(vmid) or True), \
+                mock.patch.object(DemoPve, "guest_config", config):
             view = self.loaded_view(prefs=prefs)
             refreshed(view)
-            self.assertEqual((watched, [d["booted"] for d in discs]), ([], [False, False, False]))  # stopped: not yet
-            self.cluster().guests[161].update(status="running", uptime=20)
+            self.assertEqual((watched, [d["booted"] for d in discs]), ([], [False] * 6))  # stopped: not yet
+            for vmid in (161, 163, 164, 165):
+                self.cluster().guests[vmid].update(status="running", uptime=20)
             self.cluster().guests[162].update(status="running")  # (the pretend host's uptime: 2 hours)
-            self.cluster().guests[163].update(status="running", uptime=20)
             refreshed(view)
             self.assertTrue(wait_until(lambda: any("VM 161: Enter pressed" in n for n in self.notes)))
+            self.assertTrue(wait_until(lambda: any("VM 164: Enter pressed" in n for n in self.notes)))
             self.assertTrue(wait_until(lambda: any("VM 162 was started a while ago" in n for n in self.notes)))
-            refreshed(view)  # seen running again: not watched twice
-            self.assertTrue(wait_until(lambda: not view.inflight))
-        self.assertEqual(watched, [161])
-        self.assertEqual([d["booted"] for d in discs], [True, True, True])
+            self.assertTrue(wait_until(lambda: not view.first_checks))
+            self.assertFalse(discs[-1]["booted"])  # not read: nothing marked, nothing sent …
+            self.assertNotIn(165, watched)
+            unreadable.clear()
+            refreshed(view)  # … and the next look answers it; the others are not watched twice
+            self.assertTrue(wait_until(lambda: any("VM 165: Enter pressed" in n for n in self.notes)))
+            self.assertTrue(wait_until(lambda: not view.first_checks and not view.inflight))
+        self.assertEqual(sorted(watched), [161, 164, 165])
+        self.assertEqual([d["booted"] for d in discs], [True] * 6)
         self.assertFalse([n for n in self.notes if "VM 163" in n])  # not its disc: no key, no word
         self.assertTrue(self.saved_prefs)
 

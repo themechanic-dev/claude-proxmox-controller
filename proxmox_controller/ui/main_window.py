@@ -362,17 +362,18 @@ class MainWindow(QMainWindow):
 
     def remember_setup_disc(self, disc: dict) -> None:
         """A new VM's setup disc, made through the connector: kept until its host's page takes it away."""
-        self.settings.setdefault("setup_discs", []).append(disc)
+        discs = self.settings.setdefault("setup_discs", [])
+        discs.append(disc)
+        setupdisc.retire_older(discs, disc)  # (an older one of the same number is a deleted VM's)
         self._save_settings()
 
-    def awaiting_start(self, host_id: str, vmid: int) -> dict | None:
-        """For the connector: the setup disc of a VM made to install itself, while its first start has not come (a
-        copy: its kind of question, volid and drive)."""
-        e = setupdisc.awaiting_start(self.settings.get("setup_discs"), host_id, vmid)
-        return dict(e) if e else None
+    def awaiting_starts(self, host_id: str, vmid: int) -> list[dict]:
+        """For the connector: the setup discs of a VM number whose first start has not come (copies: the kind of
+        question, volid and drive) — the connector keeps the one the VM holds."""
+        return [dict(e) for e in setupdisc.awaiting_starts(self.settings.get("setup_discs"), host_id, vmid)]
 
-    def mark_booted(self, host_id: str, vmid: int, booted: bool = True) -> None:
-        setupdisc.mark_booted(self.settings.get("setup_discs"), host_id, vmid, booted)
+    def mark_booted(self, host_id: str, vmid: int, booted: bool = True, volid: str | None = None) -> None:
+        setupdisc.mark_booted(self.settings.get("setup_discs"), host_id, vmid, booted, volid)
         self._save_settings()
 
     def _save_settings(self) -> None:

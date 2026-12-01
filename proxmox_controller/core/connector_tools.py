@@ -100,11 +100,11 @@ class Context:
     _live: dict = field(default_factory=dict, repr=False)  # vmid → its state read from the guest, once a request
     pointers: dict = field(default_factory=dict, repr=False)  # vmid → (state, mouse), read once a request
     remember: Callable[[dict], None] | None = None  # the app keeps a new VM's setup disc, to take it away when set up
-    # A VM of this host made to install itself without being started: its setup disc's entry (setupdisc.entry: the
-    # question its installer asks at the first start, the disc) or None — and the mark that this start came (False:
-    # taken back, it failed)
-    awaiting: Callable[[int], dict | None] | None = None
-    booted: Callable[[int, bool], None] | None = None
+    # A VM number of this host whose first start has not come: its setup discs' entries (setupdisc.entry: the question
+    # the installer asks at the first start, the disc; usually one) — and the mark that the start of one disc came
+    # (vmid, True/False, volid; False: taken back, it failed)
+    awaiting: Callable[[int], list] | None = None
+    booted: Callable[..., None] | None = None
 
     def guests(self) -> list[dict]:
         if self._guests is None:
@@ -357,19 +357,20 @@ def _media(ctx: Context, a: dict):
 POWER_WORDS = {"start": "Start", "shutdown": "Shut down", "stop": "Stop", "reboot": "Reboot"}
 
 
-def _first_question(ctx: Context, g: dict, action: str) -> str:
-    """The installer's question this start brings, which the app answers: a VM made to install itself and not
-    started since (setupdisc.FIRST_QUESTIONS), or ""."""
+def _first_disc(ctx: Context, g: dict, action: str) -> dict | None:
+    """The setup disc whose installer's question this start brings, which the app answers: of a VM made to install
+    itself and not started since — the one the VM holds (setupdisc.held_entry: not a deleted VM's that had its
+    number). None otherwise, and when the VM's config cannot be read (then nothing is sent to it)."""
     if action != "start" or g.get("type") != "qemu" or ctx.awaiting is None:
-        return ""
-    e = ctx.awaiting(g["vmid"])
-    if not e or e.get("kind") not in setupdisc.FIRST_QUESTIONS:
-        return ""
-    try:  # (the VM the disc was made for — not another that got its number since)
+        return None
+    entries = ctx.awaiting(g["vmid"]) or []
+    if not entries:
+        return None
+    try:
         cfg = (ctx.admin or ctx.pve).guest_config(g["node"], "qemu", g["vmid"])
     except PveError:
-        return ""
-    return e["kind"] if setupdisc.holds_disc(cfg, e) else ""
+        return None
+    return setupdisc.held_entry(cfg, entries)
 
 
 def _first_question_words(kind: str, who: str = "It") -> str:
@@ -377,15 +378,19 @@ def _first_question_words(kind: str, who: str = "It") -> str:
             f"{setupdisc.FIRST_QUESTIONS[kind]} (no second approval, whatever the Console switch says)")
 
 
-def _watch_first_question(ctx: Context, node: str, vmid: int, kind: str) -> str:
+def _watch_first_question(ctx: Context, node: str, vmid: int, kind: str, disc: dict | None = None) -> str:
     """The app watches the VM that has just started for its installer's question, in the background (it comes a
     minute or minutes later), with the user's token — part of the approved request (the user's exceptions, 24/10 and
     25/10). Returns what Claude is told."""
     pve, booted = ctx.admin or ctx.pve, ctx.booted
 
     def watch():
-        if setupdisc.answer_first_question(pve, node, vmid, kind) is None:  # it never ran: still the first start
-            _unboot(booted, vmid)
+        try:
+            answered = setupdisc.answer_first_question(pve, node, vmid, kind, disc=disc)
+        except Exception:  # (the VM gone, its disc no longer in it, the host away: the watch ends, nothing sent)
+            return
+        if answered is None:  # it never ran: still the first start
+            _unboot(booted, vmid, disc)
 
     threading.Thread(target=watch, daemon=True,
                      name=f"{'boot-prompt' if kind == 'windows' else 'autoinstall'}-{vmid}").start()
@@ -395,14 +400,14 @@ def _watch_first_question(ctx: Context, node: str, vmid: int, kind: str) -> str:
             + "); check with console_screenshot")
 
 
-def _unboot(booted, vmid: int) -> None:
+def _unboot(booted, vmid: int, disc: dict | None = None) -> None:
     """Takes back the mark of a first start that did not happen (the start failed, or the VM never ran): the next
     start is watched for the installer's question again. Second eye, 01/12: a start that failed inside Proxmox (no
     memory…) left the mark, and the next start went unwatched — the network boot of 01/12 again."""
     if booted is None:
         return
     try:
-        booted(vmid, False)
+        booted(vmid, False, disc.get("volid") if disc else None)
     except Exception:
         pass  # (the app closing: its settings keep the mark, as they would have anyway)
 
@@ -411,9 +416,9 @@ def _power_words(ctx: Context, a: dict):
     g = ctx.guest(a["vmid"])
     more = {"stop": ["Cuts it off at once, like pulling the plug: unsaved work inside is lost."],
             "shutdown": ["Asks the operating system inside to shut down cleanly."]}.get(a["action"], [])
-    kind = _first_question(ctx, g, a["action"])
-    if kind:
-        more = more + [_first_question_words(kind)]
+    disc = _first_disc(ctx, g, a["action"])
+    if disc:
+        more = more + [_first_question_words(disc["kind"])]
     return f"{POWER_WORDS[a['action']]} {what(g)}", more
 
 
@@ -421,15 +426,15 @@ def _power(ctx: Context, a: dict):
     g = ctx.guest(a["vmid"])
     if g.get("template"):
         raise ToolError(f"{what(g)} is a template: templates are copied, not started.")
-    kind = _first_question(ctx, g, a["action"])
-    if kind:  # (marked before the start: the app's own page then does not watch for the question as well)
-        ctx.booted(g["vmid"], True)
+    disc = _first_disc(ctx, g, a["action"])
+    if disc:  # (marked before the start: the app's own page then does not watch for the question as well)
+        ctx.booted(g["vmid"], True, disc["volid"])
     try:
         upid = ctx.pve.guest_action(g["node"], g["type"], g["vmid"], a["action"])
         done = finish(ctx, g["node"], upid)
     except Exception as e:
-        if kind:
-            _unboot(ctx.booted, g["vmid"])
+        if disc:
+            _unboot(ctx.booted, g["vmid"], disc)
         if not isinstance(e, ToolError):
             raise
         if a["action"] in ("shutdown", "reboot") and "got timeout" in str(e):  # (05/11: said nothing more)
@@ -440,8 +445,8 @@ def _power(ctx: Context, a: dict):
                             "lost.") from e
         raise
     out = {"guest": what(g), "action": a["action"], **done}
-    if kind:
-        out["installer_question"] = _watch_first_question(ctx, g["node"], g["vmid"], kind)
+    if disc:
+        out["installer_question"] = _watch_first_question(ctx, g["node"], g["vmid"], disc["kind"], disc)
     return out
 
 
@@ -455,9 +460,9 @@ def _bulk_words(ctx: Context, a: dict):
                     ("then it is stopped like pulling the plug." if a.get("force_stop", True) else
                      "one still running after that is left running."))
     for g in gs:
-        kind = _first_question(ctx, g, a["action"])
-        if kind:
-            more.append(_first_question_words(kind, f"VM {g['vmid']}"))
+        disc = _first_disc(ctx, g, a["action"])
+        if disc:
+            more.append(_first_question_words(disc["kind"], f"VM {g['vmid']}"))
     return f"{word} {len(gs)} guest{'s' if len(gs) != 1 else ''}", more
 
 
@@ -465,18 +470,18 @@ def _bulk(ctx: Context, a: dict):
     if not a["vmids"]:
         raise ToolError("vmids is empty.")
     by_node: dict[str, list[int]] = {}
-    first: dict[int, tuple[str, str]] = {}  # vmid → (node, its installer's question) for those started the first time
+    first: dict[int, dict] = {}  # vmid → its setup disc, for those started the first time
     for v in a["vmids"]:
         g = ctx.guest(v)
         by_node.setdefault(g["node"], []).append(g["vmid"])
-        kind = _first_question(ctx, g, a["action"])
-        if kind:
-            first[g["vmid"]] = (g["node"], kind)
+        disc = _first_disc(ctx, g, a["action"])
+        if disc:
+            first[g["vmid"]] = disc
     out = []
     for node, ids in by_node.items():
         firsts = [v for v in ids if v in first]
         for vmid in firsts:
-            ctx.booted(vmid, True)
+            ctx.booted(vmid, True, first[vmid]["volid"])
         try:
             if a["action"] == "start":
                 upid = ctx.pve.start_all(node, ids)
@@ -485,11 +490,11 @@ def _bulk(ctx: Context, a: dict):
             out.append({"node": node, "vmids": ids, **finish(ctx, node, upid, wait=WAIT_S * 3)})
         except Exception:
             for vmid in firsts:  # (one that started all the same is then seen running by the app's page, which
-                _unboot(ctx.booted, vmid)  # watches it as a start from elsewhere)
+                _unboot(ctx.booted, vmid, first[vmid])  # watches it as a start from elsewhere)
             raise
         # (watched from now on: one started earlier in the order whose question went by is helped through the
         # firmware's Boot Manager; one not started yet is waited for)
-        said = {str(v): _watch_first_question(ctx, node, v, first[v][1]) for v in ids if v in first}
+        said = {str(v): _watch_first_question(ctx, node, v, first[v]["kind"], first[v]) for v in ids if v in first}
         if said:
             out[-1]["installer_questions"] = said
     return out
@@ -1064,9 +1069,10 @@ def _create_vm(ctx: Context, a: dict):
     except Exception:
         setupdisc.delete(ctx.admin or ctx.pve, node, volid)  # (deleting an ISO needs the user's token)
         raise
+    disc = setupdisc.entry(ctx.host.id, node, vmid, volid, drive, win["virtio"] and win["guest_tools"],
+                           kind="windows", booted=bool(start) and made["status"] == "done")
     if ctx.remember is not None:  # (not started now: the app answers the question at its first start, whoever starts it)
-        ctx.remember(setupdisc.entry(ctx.host.id, node, vmid, volid, drive, win["virtio"] and win["guest_tools"],
-                                     kind="windows", booted=bool(start) and made["status"] == "done"))
+        ctx.remember(disc)
     out = {"vmid": vmid, "name": p["name"], "node": node, **made, "windows": {
         "edition": win["edition"], "language": win["language"], "user": win["user"],
         "password": "set by the user (not shown to you)", "remote_desktop": win["remote_desktop"],
@@ -1076,11 +1082,11 @@ def _create_vm(ctx: Context, a: dict):
                        "app then presses Enter at 'Press any key to boot from CD or DVD' itself.")
         return out
     if start:
-        out["started"] = _start_new(ctx, node, vmid)
+        out["started"] = _start_new(ctx, node, vmid, disc)
         # The app answers the boot question itself, with the user's token: it waits only ~5 s, so no approval could
         # come in time (the user's exception, 24/10) — part of this approved request. In the background: it may
         # come a minute later, and a missed one is retried through the firmware's Boot Manager.
-        out["boot_key"] = _watch_first_question(ctx, node, vmid, "windows")
+        out["boot_key"] = _watch_first_question(ctx, node, vmid, "windows", disc)
     else:
         if a.get("start"):
             out["started"] = NOT_STARTED
@@ -1092,13 +1098,13 @@ def _create_vm(ctx: Context, a: dict):
     return out
 
 
-def _start_new(ctx: Context, node: str, vmid: int) -> str:
+def _start_new(ctx: Context, node: str, vmid: int, disc: dict) -> str:
     """Starts a VM just made to install itself (remembered with its first start as come). A start that fails takes
     that back, so that the next start is watched for the installer's question."""
     try:
         return finish(ctx, node, ctx.pve.guest_action(node, "qemu", vmid, "start"))["status"]
     except Exception:
-        _unboot(ctx.booted, vmid)
+        _unboot(ctx.booted, vmid, disc)
         raise
 
 
@@ -1123,9 +1129,10 @@ def _create_linux_vm(ctx: Context, a: dict, node: str, p: dict):
     except Exception:
         setupdisc.delete(ctx.admin or ctx.pve, node, volid)  # (deleting an ISO needs the user's token)
         raise
+    disc = setupdisc.entry(ctx.host.id, node, vmid, volid, drive, True, kind="ubuntu",
+                           booted=bool(start) and made["status"] == "done")
     if ctx.remember is not None:  # (not started now: the app answers the question at its first start, whoever starts it)
-        ctx.remember(setupdisc.entry(ctx.host.id, node, vmid, volid, drive, True, kind="ubuntu",
-                                     booted=bool(start) and made["status"] == "done"))
+        ctx.remember(disc)
     out = {"vmid": vmid, "name": p["name"], "node": node, **made, "ubuntu": {
         "user": linux["user"], "password": "set by the user (not shown to you)",
         "network": _address_words(static), "setup_disc": f"{volid} on {drive} — the app deletes it once the agent "
@@ -1135,10 +1142,10 @@ def _create_linux_vm(ctx: Context, a: dict, node: str, p: dict):
                        "app then types yes at 'Continue with autoinstall? (yes|no)' itself.")
         return out
     if start:
-        out["started"] = _start_new(ctx, node, vmid)
+        out["started"] = _start_new(ctx, node, vmid, disc)
         # The app types yes itself, with the user's token (the user's exception, 25/10) — part of this approved
         # request; in the background, as the question comes minutes later
-        out["question"] = _watch_first_question(ctx, node, vmid, "ubuntu")
+        out["question"] = _watch_first_question(ctx, node, vmid, "ubuntu", disc)
     else:
         if a.get("start"):
             out["started"] = NOT_STARTED

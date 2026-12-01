@@ -79,13 +79,18 @@ FIRST_QUESTIONS = {"windows": "presses Enter at the installer's 'Press any key t
                    "ubuntu": "types yes at the installer's 'Continue with autoinstall? (yes|no)'"}
 
 
+def awaiting_starts(entries, host_id: str, vmid: int) -> list[dict]:
+    """The setup discs of a VM number whose first start has not come: usually one. Two when a VM made without being
+    started was deleted and made again with the same number before the tidying took the old disc away — only the
+    one the VM holds is its own (held_entry)."""
+    return [e for e in entries or []
+            if e.get("host") == host_id and int(e.get("vmid", -1)) == int(vmid) and e.get("kind") in FIRST_QUESTIONS
+            and not e.get("booted", True)]  # (a disc remembered before 1.3.0 has neither: not watched)
+
+
 def awaiting_start(entries, host_id: str, vmid: int) -> dict | None:
-    """The setup disc of a VM made without being started: its installer's question comes at the start to come."""
-    for e in entries or []:
-        if (e.get("host") == host_id and int(e.get("vmid", -1)) == int(vmid) and e.get("kind") in FIRST_QUESTIONS
-                and not e.get("booted", True)):  # (a disc remembered before 1.3.0 has neither: not watched)
-            return e
-    return None
+    found = awaiting_starts(entries, host_id, vmid)
+    return found[-1] if found else None
 
 
 def holds_disc(cfg: dict, e: dict) -> bool:
@@ -95,11 +100,47 @@ def holds_disc(cfg: dict, e: dict) -> bool:
     return bool(e.get("volid")) and str(cfg.get(e.get("drive", ""), "")).split(",")[0] == e["volid"]
 
 
-def mark_booted(entries, host_id: str, vmid: int, booted: bool = True) -> None:
-    """Marks the first start of a VM that installs itself as come (False: taken back, the start failed)."""
+def held_entry(cfg: dict, entries) -> dict | None:
+    """Of a VM number's entries, the one whose disc the VM (cfg) holds — or None: none of them is this VM's."""
+    return next((e for e in entries or [] if holds_disc(cfg, e)), None)
+
+
+def mark_booted(entries, host_id: str, vmid: int, booted: bool = True, volid: str | None = None) -> None:
+    """Marks the first start of a VM that installs itself as come (False: taken back, the start failed) — of the one
+    disc `volid` when given."""
     for e in entries or []:
-        if e.get("host") == host_id and int(e.get("vmid", -1)) == int(vmid) and e.get("kind") in FIRST_QUESTIONS:
+        if (e.get("host") == host_id and int(e.get("vmid", -1)) == int(vmid) and e.get("kind") in FIRST_QUESTIONS
+                and (volid is None or e.get("volid") == volid)):
             e["booted"] = bool(booted)
+
+
+def retire_older(entries, new: dict) -> None:
+    """A new VM's disc remembered: the entries of the same host and number before it belong to a VM that is gone
+    (Proxmox gives a number to one VM at a time), so their first start will never come. They stay, for the tidying
+    to delete their discs."""
+    for e in entries or []:
+        if (e is not new and e.get("host") == new.get("host") and int(e.get("vmid", -1)) == int(new.get("vmid", -2))
+                and e.get("volid") != new.get("volid") and e.get("kind") in FIRST_QUESTIONS):
+            e["booted"] = True
+
+
+class OnlyIfHeld:
+    """A client for a watch on a VM that installs itself: its console opens only while the VM still holds the disc —
+    a watch lasts minutes, and the number may be given to another VM meanwhile (second eye, 01/12)."""
+
+    def __init__(self, pve, node: str, vmid: int, disc: dict):
+        self.pve, self.node, self.vmid, self.disc = pve, node, int(vmid), disc
+
+    def holds(self) -> bool:
+        return holds_disc(self.pve.guest_config(self.node, "qemu", self.vmid), self.disc)
+
+    def open_vnc(self, *args, **kwargs):
+        if not self.holds():
+            raise PveError(f"VM {self.vmid} no longer holds its setup disc: nothing is sent to it.")
+        return self.pve.open_vnc(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self.pve, name)
 
 
 def first_question_wait(kind: str) -> int:
@@ -110,10 +151,14 @@ def first_question_wait(kind: str) -> int:
 RUNNING_WAIT_S = 600  # Bulk Start starts guests one after the other, with their boot order's delays
 
 
-def answer_first_question(pve: Pve, node: str, vmid: int, kind: str, poll: float = 2.0) -> bool | None:
+def answer_first_question(pve: Pve, node: str, vmid: int, kind: str, poll: float = 2.0,
+                          disc: dict | None = None) -> bool | None:
     """Watches a VM that has just started — or is about to, in a Bulk Start — for its installer's question
-    (FIRST_QUESTIONS) and answers it: True when answered, False when it did not come; None when the VM never ran
-    (its start failed in Proxmox — no memory, storage away…): its first start is still to come."""
+    (FIRST_QUESTIONS) and answers it: True when answered, False when it did not come (or the VM no longer holds
+    `disc`); None when the VM never ran (its start failed in Proxmox — no memory, storage away…): its first start is
+    still to come. With `disc`, nothing is sent once the VM no longer holds it (OnlyIfHeld)."""
+    if disc is not None:
+        pve = OnlyIfHeld(pve, node, vmid, disc)
     end = time.monotonic() + RUNNING_WAIT_S
     while True:  # (its console opens only once it runs)
         try:
@@ -124,6 +169,11 @@ def answer_first_question(pve: Pve, node: str, vmid: int, kind: str, poll: float
         if time.monotonic() > end:
             return None
         time.sleep(poll)
+    try:
+        if disc is not None and not pve.holds():
+            return False
+    except PveError:
+        return False
     if kind == "windows":
         return bool(answer_boot_prompt(pve, node, vmid))
     return bool(autoinstall.answer_question(pve, node, vmid))

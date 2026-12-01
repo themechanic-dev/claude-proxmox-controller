@@ -260,6 +260,7 @@ class HostView(QWidget):
         self.task_logs: dict[str, TaskLogDialog] = {}
         self.discs_at = 0.0  # when the setup discs were last checked
         self.discs_inflight = False
+        self.first_checks: set[int] = set()  # VMs whose setup disc is being matched before their installer is watched
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -1156,10 +1157,14 @@ class HostView(QWidget):
                               late: bool = False) -> None:
         """Watches a VM that has just started for its installer's question and answers it (setupdisc.FIRST_QUESTIONS):
         Windows' "Press any key to boot from CD or DVD" (it waits only seconds) or Ubuntu's "Continue with
-        autoinstall?". With `disc`, only if the VM still holds that setup disc: one made again with the number of a
-        deleted VM is another VM, and no key goes to its console. `late`: it has run too long for the question to come
-        now — only said."""
+        autoinstall?". With `disc` (one the VM was found to hold), its console opens only while it still holds it
+        (setupdisc.OnlyIfHeld). `late`: it has run too long for the question to come now — only said."""
+        if late:
+            self.notify(f"VM {vmid} was started a while ago, without the app watching for its installer's question — "
+                        "if its Console still waits at it, answer it there")
+            return
         pve = self.client()
+        client = setupdisc.OnlyIfHeld(pve, node, vmid, disc) if disc is not None else pve
         windows = kind != "ubuntu"
         question = ("“Press any key to boot from CD or DVD”" if windows else
                     "the installer's “Continue with autoinstall?”")
@@ -1174,38 +1179,41 @@ class HostView(QWidget):
                         (" — if its Console shows “Press any key to boot from CD or DVD”, press a key there" if windows
                          else " — if its Console shows “Continue with autoinstall? (yes|no)”, type yes there"))
 
-        def watch(ours=True, err=None):
-            if err is not None or not ours:
-                return  # (not the VM the disc was made for, or it could not be told: no key is sent)
-            if late:
-                self.notify(f"VM {vmid} was started a while ago, without the app watching for its installer's question "
-                            "— if its Console still waits at it, answer it there")
-                return
-            self.notify(f"VM {vmid}: watching its screen for {question}…")
-            self.runner.run(lambda: (setupdisc.answer_boot_prompt if windows else autoinstall.answer_question)(
-                pve, node, vmid), done)
-
-        if disc is None:
-            watch()
-        else:
-            self.runner.run(lambda: setupdisc.holds_disc(pve.guest_config(node, "qemu", vmid), disc), watch)
+        self.notify(f"VM {vmid}: watching its screen for {question}…")
+        self.runner.run(lambda: (setupdisc.answer_boot_prompt if windows else autoinstall.answer_question)(
+            client, node, vmid), done)
 
     def _watch_first_starts(self) -> None:
         """A VM made to install itself without being started, seen running — started with Start, Bulk Start, or in
         Proxmox's own web page: its installer's question is watched for now, once (01/12: nobody answered it, and
-        Windows went on to the network boot). Claude's guest_power start marks it itself, before the start."""
+        Windows went on to the network boot). Claude's guest_power start marks it itself, before the start.
+        Only the disc the VM holds is its own (setupdisc.held_entry): the others of its number are a deleted VM's,
+        and nothing is sent for them. When the VM's config cannot be read, nothing is marked: the next look tries
+        again."""
         discs = self.prefs.get("setup_discs") or []
         for g in self.guests:
-            if g.get("type") != "qemu" or g.get("status") != "running":
+            if g.get("type") != "qemu" or g.get("status") != "running" or g["vmid"] in self.first_checks:
                 continue
-            e = setupdisc.awaiting_start(discs, self.host.id, g["vmid"])
-            if e is None:
+            entries = setupdisc.awaiting_starts(discs, self.host.id, g["vmid"])
+            if not entries:
                 continue
-            setupdisc.mark_booted(discs, self.host.id, g["vmid"])
-            if self.on_prefs_changed:
-                self.on_prefs_changed()
-            self._watch_first_question(g["node"], g["vmid"], e["kind"], disc=dict(e),
-                                       late=int(g.get("uptime") or 0) > setupdisc.first_question_wait(e["kind"]))
+            node, vmid, uptime, pve = g["node"], g["vmid"], int(g.get("uptime") or 0), self.client()
+            self.first_checks.add(vmid)
+
+            def matched(held, err, entries=entries, node=node, vmid=vmid, uptime=uptime):
+                self.first_checks.discard(vmid)
+                if err is not None:
+                    return  # (looked at again with the next refresh)
+                for e in entries:  # held: its first start has come; the others: their VM is gone
+                    e["booted"] = True
+                if self.on_prefs_changed:
+                    self.on_prefs_changed()
+                if held is not None:
+                    self._watch_first_question(node, vmid, held["kind"], disc=dict(held),
+                                               late=uptime > setupdisc.first_question_wait(held["kind"]))
+
+            self.runner.run(lambda pve=pve, node=node, vmid=vmid, entries=entries: setupdisc.held_entry(
+                pve.guest_config(node, "qemu", vmid), entries), matched)
 
     # -- setup discs of new VMs --------------------------------------------------------------------
 
@@ -1220,7 +1228,9 @@ class HostView(QWidget):
 
     def remember_setup_disc(self, disc: dict) -> None:
         """Keeps a new VM's setup disc in the settings until it is taken away (it holds the user's password)."""
-        self.prefs.setdefault("setup_discs", []).append({**disc, "host": self.host.id})
+        discs, new = self.prefs.setdefault("setup_discs", []), {**disc, "host": self.host.id}
+        discs.append(new)
+        setupdisc.retire_older(discs, new)  # (an older one of the same number is a deleted VM's)
         if self.on_prefs_changed:
             self.on_prefs_changed()
 

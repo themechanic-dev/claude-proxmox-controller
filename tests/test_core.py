@@ -1726,7 +1726,7 @@ class ConnectorToolsTest(unittest.TestCase):
                          cloudseed.sha512_crypt("Srv-Pass-5", ai["identity"]["password"].split("$")[2]))
         self.assertEqual(ai["network"]["ethernets"]["ens18"]["addresses"], ["192.168.1.60/24"])
         self.assertEqual([v for _p, v in watched], [vmid])  # the question watched for, with the app's token
-        self.assertIs(watched[0][0], self.pve)
+        self.assertIs(watched[0][0].pve, self.pve)  # (through OnlyIfHeld: its console only while it holds the disc)
         self.assertIn("types yes", out["question"])
         for bad, words in (({"profile": "win11"}, "only with the linux profile"),
                            ({"iso": "local:iso/ubuntu-22.04.5-live-server-amd64.iso"}, "from 24.04 on"),
@@ -1789,7 +1789,7 @@ class ConnectorToolsTest(unittest.TestCase):
         self.assertIn("<InputLocale>en-US;el-GR</InputLocale>", xml)
         self.assertEqual(self.status(vmid), "running")
         self.assertEqual([v for _p, v in watched], [vmid])  # its screen watched (in the background) …
-        self.assertIs(watched[0][0], self.pve)  # … with the app's own token (ctx.admin; the same client here)
+        self.assertIs(watched[0][0].pve, self.pve)  # … with the app's own token (ctx.admin; the same client here)
         self.assertIn("watches its screen", out["boot_key"])
         # Console Off: the app answers it all the same (the user's exception: it waits only seconds)
         with mock.patch.object(setupdisc, "answer_boot_prompt", lambda pve, node, vmid: watched.append((pve, vmid))):
@@ -1814,8 +1814,8 @@ class ConnectorToolsTest(unittest.TestCase):
     def first_start_ctx(self, discs):
         """A context whose app keeps `discs` (the settings' setup_discs) — the first starts the connector asks it."""
         ctx = self.ctx()
-        ctx.awaiting = lambda v: setupdisc.awaiting_start(discs, "demo-pve", v)
-        ctx.booted = lambda v, on: setupdisc.mark_booted(discs, "demo-pve", v, on)
+        ctx.awaiting = lambda v: [dict(e) for e in setupdisc.awaiting_starts(discs, "demo-pve", v)]
+        ctx.booted = lambda v, on, volid=None: setupdisc.mark_booted(discs, "demo-pve", v, on, volid)
         return ctx
 
     def test_question_answered_at_the_first_start_of_a_vm_made_without_it(self):
@@ -1864,6 +1864,34 @@ class ConnectorToolsTest(unittest.TestCase):
         self.assertNotIn("installer_question", out)
         self.assertEqual(watched, [vmid])
 
+    def test_two_discs_of_one_number_only_the_held_one_is_answered(self):
+        """Second eye #3, 01/12: a VM made without starting, deleted and made again with the same number before the
+        tidying — two entries. Only the disc the VM holds is its own: its start is answered and marked; the deleted
+        VM's entry is left alone (the tidying deletes its disc)."""
+        iso, virtio = "local:iso/Win11_25H2_English_x64.iso", "local:iso/virtio-win.iso"
+        self.cluster.isos += [iso, virtio]
+        out, kept = self.run_with("create_vm", secret="pw", host="demo-pve", name="win-again", iso=iso,
+                                  profile="win11", virtio_iso=virtio, windows_user="nikos", start=False, reason="r")
+        vmid = out["vmid"]
+        old = setupdisc.entry("demo-pve", "pve", vmid, f"local:iso/pvc-setup-{vmid}-0ld0ld.iso", "ide3", True,
+                              kind="windows", booted=False)
+        discs = [old, kept[0]]
+        tool = connector_tools.TOOLS["guest_power"]
+        start = connector_tools.check(tool, dict(host="demo-pve", vmid=vmid, action="start", reason="r"))
+        watched = []
+        with mock.patch.object(setupdisc, "answer_boot_prompt", lambda pve, node, v: watched.append(v)):
+            out = tool.run(self.first_start_ctx(discs), start)
+            for t in [t for t in threading.enumerate() if t.name.startswith("boot-prompt-")]:
+                t.join(5)
+        self.assertEqual(watched, [vmid])
+        self.assertIn("installer_question", out)
+        self.assertEqual((old["booted"], kept[0]["booted"]), (False, True))
+        # a watch whose VM no longer holds the disc sends nothing: its console does not open
+        guard = setupdisc.OnlyIfHeld(self.pve, "pve", vmid, old)
+        with self.assertRaises(PveError):
+            guard.open_vnc("pve", "qemu", vmid)
+        self.assertTrue(setupdisc.OnlyIfHeld(self.pve, "pve", vmid, kept[0]).holds())
+
     def test_a_first_start_that_fails_in_proxmox_stays_the_first(self):
         """Second eye, 01/12: the mark was taken back only when Proxmox refused the start at once; a start whose task
         failed (no memory, the ISO's storage away…), or a VM that never ran, kept it — and the next start went
@@ -1879,7 +1907,7 @@ class ConnectorToolsTest(unittest.TestCase):
         with mock.patch.object(connector_tools, "finish", side_effect=failed), self.assertRaises(ToolError_):
             tool.run(self.first_start_ctx(kept), start)
         self.assertFalse(kept[0]["booted"])  # the task failed: still the first start
-        with mock.patch.object(setupdisc, "answer_first_question", lambda *a: None):  # started, but never ran
+        with mock.patch.object(setupdisc, "answer_first_question", lambda *a, **k: None):  # started, but never ran
             out = tool.run(self.first_start_ctx(kept), start)
             for t in [t for t in threading.enumerate() if t.name.startswith("boot-prompt-")]:
                 t.join(5)
@@ -4601,6 +4629,23 @@ class SetupDiscTest(unittest.TestCase):
         setupdisc.mark_booted(discs, "h", 170, False)  # (its start failed)
         self.assertIs(setupdisc.awaiting_start(discs, "h", 170), new)
         self.assertEqual((old.get("booted"), cloud["booted"]), (None, True))
+
+    def test_held_disc_and_older_entries(self):
+        a = setupdisc.entry("h", "pve", 180, "local:iso/pvc-setup-180-aaaaaa.iso", "ide3", True, kind="windows",
+                            booted=False)
+        b = setupdisc.entry("h", "pve", 180, "local:iso/pvc-setup-180-bbbbbb.iso", "ide3", True, kind="windows",
+                            booted=False)
+        other = setupdisc.entry("h", "pve", 181, "local:iso/pvc-setup-181-cccccc.iso", "ide3", True, kind="ubuntu",
+                                booted=False)
+        discs = [a, b, other]
+        self.assertEqual(setupdisc.awaiting_starts(discs, "h", 180), [a, b])
+        cfg = {"ide3": "local:iso/pvc-setup-180-bbbbbb.iso,media=cdrom", "scsi0": "local-lvm:vm-180-disk-0"}
+        self.assertIs(setupdisc.held_entry(cfg, discs), b)
+        self.assertIsNone(setupdisc.held_entry({"ide3": "none,media=cdrom"}, discs))
+        setupdisc.mark_booted(discs, "h", 180, True, b["volid"])  # only that disc
+        self.assertEqual((a["booted"], b["booted"]), (False, True))
+        setupdisc.retire_older(discs, b)  # b remembered last: a is a deleted VM's
+        self.assertEqual((a["booted"], other["booted"]), (True, False))
 
     def test_first_question_waits_for_the_vm_to_run(self):
         states = iter(["stopped", "stopped", "running"])  # (a Bulk Start: its turn comes a little later)
