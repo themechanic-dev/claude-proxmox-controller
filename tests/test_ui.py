@@ -173,6 +173,7 @@ class UiCase(unittest.TestCase):
         inner = body.widget()
         self.assertGreaterEqual(inner.height(), inner.layout().totalHeightForWidth(inner.width()))  # … not squeezed
         self.assertLessEqual(inner.width(), body.viewport().width())  # … nothing cut off at the right
+        self.assertGreaterEqual(body.viewport().width(), body.width_for)  # … nor narrower: wider by its scroll bar
         self.assertEqual(body.focusPolicy(), Qt.FocusPolicy.NoFocus)  # (the fields take the focus, as before)
         # the height Qt allows the window, as Qt on Windows reckons it (QWidgetWindow → closestAcceptableSize: a
         # height-for-width layout's whole height as the least — 01/12, 676 asked, 764 given at 1366×768)
@@ -1103,6 +1104,23 @@ class AgentSetupTest(UiCase):
             self.assertTrue(wait_until(lambda: dlg.install_btn.isEnabled() and not dlg.shot.isNull()))
             self.assert_fits_a_short_screen(dlg, 500)
             self.assertLessEqual(dlg.install_btn.mapTo(dlg, QPoint(0, dlg.install_btn.height())).y(), dlg.height())
+
+    def test_no_scroll_bar_where_it_fits(self):
+        """Its steps come after it opened, a moment when it is still short: a scroll bar showed then, took the width
+        it was measured for, and stayed — 17 px of the note under the picture hidden (the second eye, 01/12)."""
+        g = self.cluster().guests[201]
+        g.update(status="running", agent=0)
+        with mock.patch.object(widgets, "screen_room", lambda w: 5000):
+            dlg = agent_setup.AgentSetupDialog(None, self.client, self.runner, self.guest(201))
+            self.addCleanup(dlg.close)
+            dlg.show()
+            self.assertTrue(wait_until(lambda: dlg.install_btn.isEnabled() and dlg.steps))
+            QApplication.processEvents()
+            body = dlg.findChild(widgets.ScrollBody)
+            self.assertFalse(body.verticalScrollBar().isVisible())
+            self.assertGreaterEqual(body.widget().height(), body.needed(body.viewport().width()))  # all of it shows
+            self.assertLessEqual(dlg.need.mapTo(body.widget(), QPoint(0, dlg.need.height())).y(),
+                                 body.viewport().height())
 
     def test_linux_with_the_agent_off_restarts_once(self):
         self.cluster().guests[201]["agent"] = 0
@@ -2166,6 +2184,12 @@ class VmDialogTest(UiCase):
             self.assert_fits_a_short_screen(dlg, 600)
             dlg.hw_change.click()
             self.assert_fits_a_short_screen(dlg, 600)
+        # where it fits again, it is as narrow as before — the room for the scroll bar given back
+        with mock.patch.object(widgets, "screen_room", lambda w: 5000):
+            vm_dialog.fit_to_width(dlg, 600)
+            QApplication.processEvents()
+            self.assertEqual(dlg.width(), 600)
+            self.assertFalse(dlg.body.verticalScrollBar().isVisible())
         # a screen tall enough: no scroll bar, the window as tall as all it holds and as wide as before, nothing cut
         # off at the right — Windows 11 too, whose row of fields wants more than the 600 points (the second eye, 01/12:
         # Upload…, Get VirtIO ISO and Change… were cut off)
@@ -2184,6 +2208,14 @@ class VmDialogTest(UiCase):
                         right = w.mapTo(big.body.widget(), QPoint(w.width(), 0)).x()
                         self.assertLessEqual(right, big.body.viewport().width(), (profile, w.text()))
             big.profile.setCurrentIndex(big.profile.findData("linux"))
+            # measured as it is, not as it was: the same height back after another source (01/12: 14 px more,
+            # from a layout request still waiting)
+            QApplication.processEvents()
+            first = big.height()
+            big.from_template.setChecked(True)
+            big.from_iso.setChecked(True)
+            QApplication.processEvents()
+            self.assertEqual(big.height(), first)
             # what it holds grows after it was sized (01/12: 3 px, a template read later): the window grows with it
             # instead of showing a scroll bar
             before = big.height()

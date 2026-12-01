@@ -627,7 +627,8 @@ def fit_to_width(dialog: QWidget, width: int) -> None:
     dialog.setMinimumWidth(width)
     lay = dialog.layout()
     bodies = dialog.findChildren(ScrollBody)
-    w = max(width, dialog.width() if dialog.isVisible() else width)
+    bar_room = int(dialog.property("scrollBarRoom") or 0)  # (what an earlier fit added for a scroll bar)
+    w = max(width, dialog.width() - bar_room if dialog.isVisible() else width)
     for body in bodies:
         if lay is not None:  # (in the dialog's own layout, as tall as all it holds at the width it will have)
             m = lay.contentsMargins()
@@ -635,12 +636,19 @@ def fit_to_width(dialog: QWidget, width: int) -> None:
         body.updateGeometry()  # (what it holds may have changed: the dialog's layout asks it again)
     h = lay.heightForWidth(w) if lay is not None and lay.hasHeightForWidth() else dialog.sizeHint().height()
     h = max(h, dialog.sizeHint().height() if lay is None or not lay.hasHeightForWidth() else h)
-    if bodies and h > screen_room(dialog):
-        h = screen_room(dialog)  # the body scrolls: wider by its scroll bar, so no field is narrower than elsewhere
-        w = max(w, width + max(body.verticalScrollBar().sizeHint().width() for body in bodies))
+    scrolls = bool(bodies) and h > screen_room(dialog)
+    bar_room = 0
+    if scrolls:  # the body scrolls: wider by its scroll bar, so no field is narrower than elsewhere
+        h = screen_room(dialog)
+        bar_room = max(body.verticalScrollBar().sizeHint().width() for body in bodies)
+    for body in bodies:  # a scroll bar only where it scrolls: one left from a moment when the window was shorter
+        # took the width the body was measured for, and kept itself (the second eye, 01/12: 17 px of a note hidden)
+        body.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded if scrolls
+                                        else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    dialog.setProperty("scrollBarRoom", bar_room)
     keep_on_screen(dialog, h)  # (first: a larger minimum grows the window at once, its frame told later)
     dialog.setMinimumHeight(h)
-    dialog.resize(w, h)
+    dialog.resize(w + bar_room, h)
 
 
 def error(parent: QWidget, title: str, text: str) -> None:
