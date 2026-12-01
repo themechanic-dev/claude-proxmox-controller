@@ -1521,9 +1521,23 @@ class HeadRowTest(UiCase):
                     self.assertEqual(min(b.top() for b in line), y + spacing, (name, width))
                     y = max(b.bottom() for b in line) + 1
                 self.assertEqual(head.heightForWidth(width), y - y0, (name, width))  # as tall as what it placed
+                shown_buttons = [w for i, w in enumerate(new) if i >= 2 and w.text() != "☰"]
+                for w, b in zip(shown_buttons, buttons):  # each keeps its own height
+                    self.assertEqual(b.height(), w.sizeHint().height(), (name, width, w.text()))
+                extra = {"Backup Jobs…": 6} if name == "guests" else {}
+                by_place = {(b.x(), b.y()): w for w, b in zip(shown_buttons, buttons)}
+                for line, below in zip(lines, lines[1:]):  # a row holds as many as fit: the next one did not
+                    nxt = min(below, key=lambda b: b.left())
+                    need = max(b.right() for b in line) + 1 + spacing + extra.get(by_place[(nxt.x(), nxt.y())].text(), 0)
+                    self.assertGreater(need + nxt.width(), x0 + width, (name, width))
                 self.assertEqual(new[0].geometry().topLeft(), QPoint(x0, y0), name)
                 if name != "guests":
                     self.assertEqual(new[-1].geometry().right(), x0 + width - 1, width)  # ☰ stays at the right end
+            btns = [w for w in new[2:] if w.text() != "☰"]  # just as wide as all the buttons: one row of them
+            exact = sum(w.sizeHint().width() for w in btns) + spacing * (len(btns) - 1) + (6 if name == "guests" else 0)
+            if head.minimumSize().width() <= exact < one_row:
+                head.setGeometry(QRect(x0, y0, exact, head.heightForWidth(exact)))
+                self.assertEqual(head.rows(), 2, (name, exact))
             if name == "host":  # a title that does not fit even on a row of its own takes all of that row's room
                 width = head.minimumSize().width() + 10
                 head.setGeometry(QRect(x0, y0, width, head.heightForWidth(width)))
