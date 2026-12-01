@@ -19,8 +19,8 @@ from ..core.details import read_details
 from ..core.pve import Host, Pve, PveError, storage_order
 from . import recording, theme
 from .tasks_panel import SHOWN as TASKS_SHOWN, TaskLogDialog, TasksPanel
-from .widgets import (ElidedLabel, FlowLayout, Pill, StatCard, button, card, confirm, dot_icon, error, gib, label,
-                      mem_text, power_icon, uptime_text)
+from .widgets import (ElidedLabel, FlowLayout, HeadRow, Pill, StatCard, button, card, confirm, dot_icon, error, gib,
+                      label, mem_text, power_icon, uptime_text)
 from .worker import Runner
 
 CONSOLE_WAYS = (("spice", "SPICE — sound, clipboard, USB"), ("vnc", "Built-in console"),
@@ -276,12 +276,11 @@ class HostView(QWidget):
         # header
         self.title = ElidedLabel(host.name, "title")
         self.pill = Pill("Connecting…", "unknown")
-        self.caption = label(host.address, "dim", selectable=True)
-        head = QHBoxLayout()
-        head.setSpacing(8)  # (it took the page's 16 between every button, and the row no longer fitted 1060 px)
-        head.addWidget(self.title)
-        head.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addStretch(1)
+        self.caption = label(host.address, "dim", wrap=True, selectable=True)  # (a long list of nodes: more lines)
+        # the buttons beside the title while they fit, below it where they do not (no sideways scroll at 957 px)
+        head = HeadRow(spacing=8)  # (it took the page's 16 between every button, and the row no longer fitted 1060 px)
+        head.add_lead(self.title)
+        head.add_lead(self.pill, Qt.AlignmentFlag.AlignVCenter)
         self.wake_btn = button("Wake", tooltip="Send a Wake-on-LAN packet to turn the host on")
         self.wake_btn.clicked.connect(self.wake)
         self.shutdown_btn = button("Shut Down Host…")
@@ -312,7 +311,8 @@ class HostView(QWidget):
                   self.web_btn, self.edit_btn):
             head.addWidget(b)
         if corner is not None:  # the window's ☰ menu button
-            head.addWidget(corner)
+            head.set_corner(corner)
+        self.head = head
         lay.addLayout(head)
         lay.addWidget(self.caption)
 
@@ -357,17 +357,15 @@ class HostView(QWidget):
         self.storage_cards = StorageCards()
         cl.addWidget(self.storage_cards)
 
-        guests_head = QHBoxLayout()
-        guests_head.setSpacing(10)
-        guests_head.addWidget(label("Containers and virtual machines", "heading"))
+        guests_head = HeadRow(spacing=10)  # (its buttons, too, go below its heading where they do not fit beside it)
+        guests_head.add_lead(label("Containers and virtual machines", "heading"))
         self.count = label("", "dim")
-        guests_head.addWidget(self.count)
-        guests_head.addStretch(1)
+        guests_head.add_lead(self.count)
         self.hide_stopped = QCheckBox("Hide stopped")
         self.hide_stopped.setChecked(bool(self.prefs.get("hide_stopped")))
         self.hide_stopped.toggled.connect(self._hide_stopped_changed)
         guests_head.addWidget(self.hide_stopped)
-        guests_head.addSpacing(6)
+        guests_head.add_gap(6)
         self.jobs_btn = QToolButton()  # a click: the scheduled backups; the arrow: those of deleted guests too
         self.jobs_btn.setText("Backup Jobs…")
         self.jobs_btn.setToolTip("Scheduled backups (Datacenter → Backup) — the arrow: backups of deleted guests")
@@ -389,6 +387,7 @@ class HostView(QWidget):
         self.new_btn.clicked.connect(self.new_container)
         guests_head.addWidget(self.new_btn)
         cl.addLayout(guests_head)
+        self.guests_head = guests_head
 
         # one row where the window is wide enough, two (or more) where it is not: the groups move down whole
         self.actions = FlowLayout(spacing=6)

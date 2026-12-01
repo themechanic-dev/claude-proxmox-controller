@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QHeaderV
 from ..core import tasks
 from ..core.pve import Pve
 from . import theme
-from .widgets import button, confirm, dot_icon, error, label
+from .widgets import ElidedLabel, button, confirm, dot_icon, error, label
 from .worker import Runner
 
 COLUMNS = ["", "Started", "Task", "User", "Took", "Status"]
@@ -59,7 +59,9 @@ class TasksPanel(QWidget):
         self.toggle.setChecked(bool(self.prefs.get("tasks_open", True)))
         self.toggle.toggled.connect(self._toggled)
         head.addWidget(self.toggle)
-        self.summary = label("", "dim")
+        # (it gives way first: a long error — "Could not read the tasks — …" — ends in "…", all of it in its tooltip,
+        # instead of widening the page, which then scrolled sideways even 1060 px wide)
+        self.summary = ElidedLabel("", "dim")
         head.addWidget(self.summary)
         head.addStretch(1)
         lay.addLayout(head)

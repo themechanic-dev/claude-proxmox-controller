@@ -15,11 +15,11 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
-    from PySide6.QtCore import QPoint, QSize, Qt
+    from PySide6.QtCore import QPoint, QRect, QSize, Qt
     from PySide6.QtGui import QColor, QIcon
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFrame, QLabel, QLayout,
-                                   QStyleOptionViewItem, QToolButton)
+    from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel,
+                                   QLayout, QScrollArea, QStyleOptionViewItem, QToolButton, QWidget)
 except ImportError:  # pragma: no cover - the core tests still run with plain python3
     QApplication = None
 
@@ -512,6 +512,70 @@ class HostViewTest(UiCase):
         self.assertEqual(self.asked, ["Shut down Home server (demo)?"])
         QTest.qWait(200)
         self.assertEqual(self.notes, [])
+
+    def test_the_page_does_not_scroll_sideways_where_its_heading_rows_do_not_fit(self):
+        """957 wide (1024 less Ubuntu's dock) the host's buttons beside its title made the page scroll 48 px sideways
+        (01/12): a heading row's buttons go below its title where they do not fit beside it, and back beside it where
+        they do — never over the title, the ☰ button or what follows."""
+        corner = QToolButton()
+        corner.setText("☰")
+        view = HostView(DEMO_HOSTS[0], DemoPve, self.runner, self.notes.append, lambda h: None, corner=corner)
+        view.refresh()
+        self.assertTrue(wait_until(lambda: view.online is not None))
+        view.show()
+        self.addCleanup(view.close)
+        scroll = view.findChild(QScrollArea)
+        rows = []
+        for width in (1700, 1060, 957, 860, 760, 700, 1700):
+            view.resize(width, 760)
+            QTest.qWait(40)
+            self.assertEqual(scroll.horizontalScrollBar().maximum(), 0, width)
+            right = scroll.viewport().mapTo(view, QPoint(scroll.viewport().width(), 0)).x()
+            for row, after in ((view.head, view.caption), (view.guests_head, view.act["start"])):
+                shown = [row.itemAt(i).widget() for i in range(row.count()) if row.itemAt(i).widget().isVisible()]
+                boxes = [QRect(w.mapTo(view, QPoint(0, 0)), w.size()) for w in shown]
+                for i, box in enumerate(boxes):
+                    for other in boxes[i + 1:]:
+                        self.assertFalse(box.intersects(other), (width, shown[i].objectName(), box, other))
+                    self.assertLessEqual(box.right(), right, width)  # within the page
+                    self.assertLess(box.bottom(), after.mapTo(view, QPoint(0, 0)).y(), width)  # above what follows
+                # one row exactly where it all fits beside the title at its narrowest (as before), more where not
+                title = shown[0]
+                need = row.sizeHint().width() - title.sizeHint().width() + title.minimumSizeHint().width()
+                self.assertEqual(row.rows() == 1, row.geometry().width() >= need, width)
+            rows.append((view.head.rows(), view.guests_head.rows()))
+        self.assertEqual(rows[0], (1, 1))
+        self.assertEqual(rows[1][0], 1)  # the window's first width keeps the buttons beside the title
+        self.assertGreater(rows[5][0], 1)  # (700: the buttons below it)
+        self.assertGreater(rows[5][1], 1)
+        self.assertEqual(rows[-1], (1, 1))  # and back beside it when it is wide again
+        self.assertEqual(view.title.text(), view.title.full)  # below it, the title had the room for all of it
+
+    def test_long_texts_do_not_widen_the_page(self):
+        """A long "Could not read the tasks — …" (a Python error) made the page scroll 110 px sideways 1060 wide; it
+        ends in "…" now, all of it in its tooltip. A cluster's long list of nodes goes on another line (01/12)."""
+        view = self.loaded_view()
+        view.show()
+        self.addCleanup(view.close)
+        scroll = view.findChild(QScrollArea)
+        view.resize(1060, 760)
+        problem = ("Could not read the tasks — HTTPSConnectionPool(host='192.0.2.80', port=8006): Read timed out. "
+                   "(read timeout=15)" * 3)
+        view.tasks_panel.show_tasks(None, {}, problem)
+        nodes = ", ".join(f"pve-node-{n:02d}" for n in range(1, 25))
+        view.caption.setText(f"192.0.2.80  ·  Proxmox VE 9.2.21  ·  24 nodes: {nodes}")
+        QTest.qWait(40)
+        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+        summary = view.tasks_panel.summary
+        self.assertTrue(summary.text().endswith("…"))
+        self.assertEqual((summary.full, summary.toolTip()), (problem, problem))
+        line = view.caption.fontMetrics().lineSpacing()
+        self.assertGreater(view.caption.height(), line)  # more than one line
+        self.assertLessEqual(view.caption.mapTo(view, QPoint(view.caption.width(), 0)).x(),
+                             scroll.viewport().mapTo(view, QPoint(scroll.viewport().width(), 0)).x())
+        view.tasks_panel.show_tasks([], {}, "")
+        QTest.qWait(40)
+        self.assertEqual((summary.text(), summary.toolTip()), ("No tasks yet", ""))  # short again: all of it
 
 
 class FakeGuestSide:
@@ -1283,6 +1347,83 @@ class AgentSetupTest(UiCase):
             self.assertIs(groups["files"], groups["agent"])
             self.assertIs(groups["edit"], groups["graphs"])
         self.assertEqual(rows, [1, 2, 1])  # and back to one when it is wide again
+
+
+class HeadRowTest(UiCase):
+    """HeadRow lays a row out as the QHBoxLayout it replaces did, wherever that fitted (01/12)."""
+
+    ROWS = {  # spacing, the lead, its alignment, the buttons (None: a gap of 6 before the next one), a corner
+        "host": (8, ["Home server (demo)", "Online"], ["Wake", "Shut Down Host…", "Reboot Host…", "Upgrade (1)",
+                                                         "Graph Wall", "Web UI", "Edit…"], True),
+        "guests": (10, ["Containers and virtual machines", "3 of 5 running"],
+                   ["Hide stopped", None, "Backup Jobs…", "New VM…", "New Container…"], False),
+    }
+
+    def build(self, name: str, head: bool):
+        spacing, lead, buttons, has_corner = self.ROWS[name]
+        page = QWidget()
+        title = widgets.ElidedLabel(lead[0], "title") if name == "host" else widgets.label(lead[0], "heading")
+        second = widgets.Pill(lead[1], "online") if name == "host" else widgets.label(lead[1], "dim")
+        row = widgets.HeadRow(spacing) if head else QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        shown = [title, second]
+        if head:
+            row.add_lead(title)
+            row.add_lead(second, Qt.AlignmentFlag.AlignVCenter)
+        else:
+            row.setSpacing(spacing)
+            row.addWidget(title)
+            row.addWidget(second, 0, Qt.AlignmentFlag.AlignVCenter)
+            row.addStretch(1)
+        for text in buttons:
+            if text is None:
+                row.add_gap(6) if head else row.addSpacing(6)
+                continue
+            b = QCheckBox(text) if text == "Hide stopped" else widgets.button(text)
+            row.addWidget(b)
+            if text == "Wake":
+                b.hide()  # (a host without Wake-on-LAN, or online: hidden, and no room taken)
+            else:
+                shown.append(b)
+        if has_corner:
+            corner = QToolButton()
+            corner.setText("☰")
+            row.set_corner(corner) if head else row.addWidget(corner)
+            shown.append(corner)
+        page.setLayout(row)
+        self.addCleanup(page.deleteLater)
+        return page, row, shown
+
+    def test_as_a_row_of_qhboxlayout_wherever_that_fitted(self):
+        for name in self.ROWS:
+            _, box, old = self.build(name, head=False)
+            _, head, new = self.build(name, head=True)
+            self.assertEqual(head.sizeHint(), box.sizeHint(), name)
+            one_row = box.minimumSize().width()
+            for width in [*range(head.sizeHint().width() + 60, one_row - 1, -7), one_row]:
+                height = box.sizeHint().height()
+                self.assertEqual(head.heightForWidth(width), height, (name, width))
+                box.setGeometry(QRect(0, 0, width, height))
+                head.setGeometry(QRect(0, 0, width, height))
+                self.assertEqual([w.geometry() for w in new], [w.geometry() for w in old], (name, width))
+                self.assertEqual(head.rows(), 1, (name, width))
+            # narrower: the buttons below the lead (and the ☰ button), from the left, as many rows as they need
+            self.assertLess(head.minimumSize().width(), one_row, name)
+            for width in (one_row - 1, one_row - 200, head.minimumSize().width()):
+                head.setGeometry(QRect(0, 0, width, head.heightForWidth(width)))
+                boxes = [w.geometry() for w in new]
+                lead_bottom = max(b.bottom() for b in boxes[:2])
+                self.assertGreater(head.rows(), 1, (name, width))
+                for i, b in enumerate(boxes):
+                    self.assertTrue(QRect(0, 0, width, head.heightForWidth(width)).contains(b), (name, width, i))
+                    for other in boxes[i + 1:]:
+                        self.assertFalse(b.intersects(other), (name, width, b, other))
+                buttons = [b for i, (w, b) in enumerate(zip(new, boxes)) if i >= 2 and w.text() != "☰"]
+                self.assertTrue(all(b.top() > lead_bottom for b in buttons), (name, width))
+                self.assertEqual(min(b.left() for b in buttons), 0, (name, width))  # from the left
+                self.assertEqual(new[0].geometry().left(), 0)
+                if name == "host":
+                    self.assertEqual(new[-1].geometry().right(), width - 1, width)  # ☰ stays at the right end
 
 
 class GuestDialogsTest(UiCase):

@@ -79,6 +79,171 @@ class FlowLayout(QLayout):
         return y + line - rect.y() + m.bottom()
 
 
+class HeadRow(QLayout):
+    """A page's heading row: a title and what goes with it on the left (`add_lead`), buttons on the right
+    (`addWidget`; `add_gap` widens the gap before the next one) and the window's ☰ button at the right end
+    (`set_corner`). While it all fits in one row, it is laid out as a QHBoxLayout with a stretch after the lead lays it
+    out: the title (the first lead item) gives way first, down to its minimum. Where it does not fit even so, the lead
+    and the corner keep the first row and the buttons go below them, from the left, in as many rows as the width needs
+    (FlowLayout's way). Height-for-width, which the page's scroll area honours: the page never scrolls sideways for
+    this row (it did by 48 px in a window 957 wide, 1024 less Ubuntu's dock)."""
+
+    LEAD, BUTTON, CORNER = range(3)
+
+    def __init__(self, spacing: int = 8):
+        super().__init__()
+        self._parts: list[tuple[int, QLayoutItem, int]] = []  # (kind, item, extra gap before it)
+        self._gap = spacing
+        self._kind = self.BUTTON  # what addItem is being given
+        self._extra = 0
+        self._rows = 1
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def add_lead(self, widget: QWidget, alignment: Qt.AlignmentFlag | None = None) -> None:
+        self._add(widget, self.LEAD)
+        if alignment is not None:
+            self.setAlignment(widget, alignment)
+
+    def set_corner(self, widget: QWidget) -> None:
+        self._add(widget, self.CORNER)
+
+    def add_gap(self, width: int) -> None:
+        self._extra += width
+
+    def _add(self, widget: QWidget, kind: int) -> None:
+        self._kind = kind
+        try:
+            self.addWidget(widget)  # (Qt calls addItem with the widget's item)
+        finally:
+            self._kind = self.BUTTON
+
+    def addItem(self, item: QLayoutItem) -> None:  # noqa: N802 (Qt's name)
+        extra = self._extra if self._kind == self.BUTTON else 0
+        if self._kind == self.BUTTON:
+            self._extra = 0
+        self._parts.append((self._kind, item, extra))
+
+    def count(self) -> int:
+        return len(self._parts)
+
+    def itemAt(self, index: int):  # noqa: N802
+        return self._parts[index][1] if 0 <= index < len(self._parts) else None
+
+    def takeAt(self, index: int):  # noqa: N802
+        return self._parts.pop(index)[1] if 0 <= index < len(self._parts) else None
+
+    def expandingDirections(self) -> Qt.Orientation:  # noqa: N802
+        return Qt.Orientation.Horizontal  # (as a QHBoxLayout's stretch made it)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._place(QRect(0, 0, width, 0), move=False)
+
+    def setGeometry(self, rect: QRect) -> None:  # noqa: N802
+        super().setGeometry(rect)
+        self._rows = 0
+        self._place(rect, move=True)
+
+    def rows(self) -> int:
+        """How many rows it uses now: 1, or the lead's and the buttons' (for the tests)."""
+        return self._rows
+
+    def _shown(self):
+        shown = [p for p in self._parts if not p[1].isEmpty()]  # (a hidden widget takes no room)
+        return ([p for p in shown if p[0] == self.LEAD], [p for p in shown if p[0] == self.BUTTON],
+                [p for p in shown if p[0] == self.CORNER])
+
+    def _margins(self) -> QSize:
+        m = self.contentsMargins()
+        return QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        lead, buttons, corner = self._shown()
+        one = lead + buttons + corner
+        width = (sum(p[1].sizeHint().width() + p[2] for p in one) + self._gap * max(0, len(one) - 1))
+        return QSize(width, max((p[1].sizeHint().height() for p in one), default=0)) + self._margins()
+
+    def minimumSize(self) -> QSize:  # noqa: N802
+        lead, buttons, corner = self._shown()
+        top = lead + corner
+        first = (lead[0][1].minimumSize().width() - lead[0][1].sizeHint().width()) if lead else 0  # it gives way
+        width = max(sum(p[1].sizeHint().width() for p in top) + first + self._gap * max(0, len(top) - 1),
+                    max((p[1].sizeHint().width() for p in buttons), default=0))
+        height = max((p[1].sizeHint().height() for p in lead + buttons + corner), default=0)
+        return QSize(width, height) + self._margins()
+
+    def _place(self, rect: QRect, move: bool) -> int:
+        m = self.contentsMargins()
+        area = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        room, gap = area.width(), self._gap
+        lead, buttons, corner = self._shown()
+        title = lead[0] if lead else None
+        low = title[1].minimumSize().width() if title else 0
+        high = title[1].sizeHint().width() if title else 0
+        one = lead + buttons + corner
+        rest = (sum(p[1].sizeHint().width() + p[2] for p in one if p is not title)
+                + gap * max(0, len(one) - 1))  # all but the title, in one row
+
+        if room >= low + rest or not buttons:  # one row, as QHBoxLayout would have it
+            height = max((p[1].sizeHint().height() for p in one), default=0)
+            if move:
+                self._rows = 1
+                title_w = max(low, min(high, room - rest))
+                free = max(0, room - rest - title_w)  # the stretch after the lead
+                x = area.x()
+                for i, p in enumerate(one):
+                    if i == len(lead):
+                        x += free
+                    x += p[2]
+                    w = title_w if p is title else p[1].sizeHint().width()
+                    p[1].setGeometry(QRect(x, area.y(), w, height))  # (the item centres one shorter than the row)
+                    x += w + gap
+            return height + m.top() + m.bottom()
+
+        # the lead and the corner in the first row, the buttons below them
+        top = lead + corner
+        rest = sum(p[1].sizeHint().width() for p in top if p is not title) + gap * max(0, len(top) - 1)
+        title_w = max(low, min(high, room - rest))
+        y = area.y()
+        if top:
+            height = max(p[1].sizeHint().height() for p in top)
+            if move:
+                x = area.x()
+                for p in lead:
+                    w = title_w if p is title else p[1].sizeHint().width()
+                    p[1].setGeometry(QRect(x, y, w, height))
+                    x += w + gap
+                x = area.right() + 1
+                for p in reversed(corner):  # at the right end
+                    w = p[1].sizeHint().width()
+                    x -= w
+                    p[1].setGeometry(QRect(x, y, w, height))
+                    x -= gap
+            y += height + gap
+        lines: list[list[tuple[QLayoutItem, int, int]]] = []
+        x = 0
+        for _, item, extra in buttons:
+            w = item.sizeHint().width()
+            if lines and lines[-1] and x + extra + w <= room:
+                x += extra
+            else:  # the first one, or it does not fit after the last one: another row
+                lines.append([])
+                x = 0
+            lines[-1].append((item, x, w))
+            x += w + gap
+        for n, line in enumerate(lines):
+            height = max(item.sizeHint().height() for item, _, _ in line)
+            if move:
+                for item, x, w in line:
+                    item.setGeometry(QRect(area.x() + x, y, w, height))
+            y += height + (gap if n < len(lines) - 1 else 0)
+        if move:
+            self._rows = (1 if top else 0) + len(lines)
+        return y - area.y() + m.top() + m.bottom()
+
+
 def label(text: str = "", name: str = "", wrap: bool = False, selectable: bool = False) -> QLabel:
     lbl = QLabel(text)
     if name:
