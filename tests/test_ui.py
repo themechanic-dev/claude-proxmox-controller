@@ -527,6 +527,7 @@ class HostViewTest(UiCase):
         scroll = view.findChild(QScrollArea)
         margins = scroll.widget().layout().contentsMargins()
         rows, gaps_seen = [], 0
+        heading = next(w for w in view.findChildren(QLabel) if w.text() == "Containers and virtual machines")
         for width in (1700, 1060, 957, 860, 760, 700, 1700):
             view.resize(width, 760)
             QTest.qWait(40)
@@ -544,13 +545,15 @@ class HostViewTest(UiCase):
             pill_box = QRect(view.pill.mapTo(view, QPoint(0, 0)), view.pill.size())
             self.assertEqual(pill_box.height(), view.pill.sizeHint().height(), width)  # the pill its own height...
             self.assertLessEqual(abs(pill_box.center().y() - title_box.center().y()), 1, width)  # ...centred
+            heading_box = QRect(heading.mapTo(view, QPoint(0, 0)), heading.size())
+            count_box = QRect(view.count.mapTo(view, QPoint(0, 0)), view.count.size())
+            self.assertLessEqual(abs(count_box.center().y() - heading_box.center().y()), 1, width)  # (the count too)
             hide = QRect(view.hide_stopped.mapTo(view, QPoint(0, 0)), view.hide_stopped.size())
             jobs = QRect(view.jobs_btn.mapTo(view, QPoint(0, 0)), view.jobs_btn.size())
             if abs(hide.center().y() - jobs.center().y()) <= 2:  # side by side: the row's 10 and 6 more
                 self.assertEqual(jobs.left(), hide.right() + 1 + 10 + 6, width)
                 gaps_seen += 1
             page_top_left = scroll.widget().mapTo(view, QPoint(margins.left(), margins.top()))
-            heading = next(w for w in view.findChildren(QLabel) if w.text() == "Containers and virtual machines")
 
             def box_of(w):
                 return QRect(w.mapTo(view, QPoint(0, 0)), w.size())
@@ -587,6 +590,33 @@ class HostViewTest(UiCase):
         self.assertEqual(rows[-1], (1, 1))  # and back beside it when it is wide again
         self.assertGreaterEqual(gaps_seen, 2)  # (1700 at least)
 
+    def test_tab_goes_through_the_host_buttons_in_their_order_then_the_corner(self):
+        """Tab after the host's buttons reaches the ☰ button last, as before HeadRow (whose order of items sets the
+        order the widgets join the window in), with Wake hidden or shown (01/12)."""
+        corner = QToolButton()
+        corner.setText("☰")
+        view = HostView(DEMO_HOSTS[0], DemoPve, self.runner, self.notes.append, lambda h: None, corner=corner)
+        view.refresh()
+        self.assertTrue(wait_until(lambda: view.online is not None))
+        view.resize(957, 760)
+        view.show()
+        view.activateWindow()
+        self.addCleanup(view.close)
+        QTest.qWait(40)
+        self.mouse_up(view)
+        order = [view.wake_btn, view.shutdown_btn, view.reboot_btn, view.console_btn, view.upgrade_btn, view.wall_btn,
+                 view.web_btn, view.edit_btn, corner]
+        for wake in (False, True):
+            view.wake_btn.setVisible(wake)
+            QTest.qWait(20)
+            shown = [w for w in order if w.isVisible()]
+            shown[0].setFocus(Qt.FocusReason.TabFocusReason)
+            reached = [QApplication.focusWidget()]
+            for _ in shown[1:]:
+                QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Tab)
+                reached.append(QApplication.focusWidget())
+            self.assertEqual(reached, shown, wake)
+
     def test_long_texts_do_not_widen_the_page(self):
         """A long "Could not read the tasks — …" (a Python error) made the page scroll 110 px sideways 1060 wide; it
         ends in "…" now, all of it in its tooltip. A cluster's long list of nodes goes on another line (01/12)."""
@@ -606,7 +636,8 @@ class HostViewTest(UiCase):
         self.assertTrue(summary.text().endswith("…"))
         self.assertEqual((summary.full, summary.toolTip()), (problem, problem))
         line = view.caption.fontMetrics().lineSpacing()
-        self.assertGreater(view.caption.height(), line)  # more than one line
+        self.assertTrue(view.caption.wordWrap())
+        self.assertGreaterEqual(view.caption.height(), 2 * line)  # two lines or more
         self.assertLessEqual(view.caption.mapTo(view, QPoint(view.caption.width(), 0)).x(),
                              scroll.viewport().mapTo(view, QPoint(scroll.viewport().width(), 0)).x())
         view.tasks_panel.show_tasks([], {}, "")
