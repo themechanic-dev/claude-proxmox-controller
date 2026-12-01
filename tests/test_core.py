@@ -4760,6 +4760,13 @@ class SetupDiscTest(unittest.TestCase):
                 mock.patch.object(setupdisc, "answer_boot_prompt", lambda *a: self.fail("it never ran")):
             self.assertIsNone(setupdisc.answer_first_question(Stopped(), "pve", 170, "windows", poll=0))  # never ran
 
+        class Gone:
+            def guest_status(self, node, kind, vmid):
+                raise PveError("Configuration file 'nodes/pve/qemu-server/170.conf' does not exist", status=500)
+
+        with mock.patch.object(setupdisc, "answer_boot_prompt", lambda *a: self.fail("it is gone")):
+            self.assertIs(setupdisc.answer_first_question(Gone(), "pve", 170, "windows", poll=0), False)  # at once
+
     def setUp(self):
         DemoPve._clusters.clear()
         self.pve = DemoPve(DEMO_HOSTS[0])

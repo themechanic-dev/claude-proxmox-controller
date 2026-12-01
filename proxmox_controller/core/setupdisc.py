@@ -195,8 +195,9 @@ def answer_first_question(pve: Pve, node: str, vmid: int, kind: str, poll: float
         try:
             if pve.guest_status(node, "qemu", vmid) == "running":
                 break
-        except PveError:
-            pass
+        except PveError as e:
+            if not _transient(e):  # (gone, or refused: nothing to wait for — and no start to take back)
+                return False
         if time.monotonic() > end:
             return None
         time.sleep(poll)
