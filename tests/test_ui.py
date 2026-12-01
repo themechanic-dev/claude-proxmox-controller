@@ -583,6 +583,8 @@ class HostViewTest(UiCase):
                     self.assertEqual(min(b.left() for b in lower), page_top_left.x(), width)
                     if row is view.head:  # and there the title has the room for all of it
                         self.assertEqual(view.title.text(), view.title.full, width)
+                    natural = max(lead[0].sizeHint().width(), lead[0].minimumSizeHint().width())
+                    self.assertLessEqual(first.width(), natural, width)  # the pill/count beside its text, not past it
             rows.append((view.head.rows(), view.guests_head.rows()))
         self.assertEqual(rows[0], (1, 1))  # (1060, the window's first width: one row or two, as the fonts allow)
         self.assertGreater(rows[5][0], 1)  # (700: the buttons below it)
@@ -1420,8 +1422,8 @@ class HeadRowTest(UiCase):
     """HeadRow lays a row out as the QHBoxLayout it replaces did, wherever that fitted (01/12)."""
 
     ROWS = {  # spacing, the lead, the buttons (None: a gap of 6 before the next one), a corner
-        "host": (8, ["Home server (demo)", "Online"], ["Wake", "Shut Down Host…", "Reboot Host…", "Upgrade (1)",
-                                                         "Graph Wall", "Web UI", "Edit…"], True),
+        "host": (8, ["Home server (demo)", "Online"], ["Wake", "Shut Down Host…", "Reboot Host…", "Console",
+                                                         "Upgrade (1)", "Graph Wall", "Web UI", "Edit…"], True),
         "guests": (10, ["Containers and virtual machines", "3 of 5 running"],
                    ["Hide stopped", None, "Backup Jobs…", "New VM…", "New Container…"], False),
         # a short name and a button wider than it: the narrowest the row goes is that button's width
@@ -1452,6 +1454,11 @@ class HeadRowTest(UiCase):
                 row.add_gap(6) if head else row.addSpacing(6)
                 continue
             b = QCheckBox(text) if text == "Hide stopped" else widgets.button(text)
+            if text == "Console":  # (a tool button with a menu, held to a push button's height, as on the page)
+                b = QToolButton()
+                b.setText(text)
+                b.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+                b.setFixedHeight(widgets.button("Edit…").sizeHint().height())
             row.addWidget(b)
             if text == "Wake":
                 b.hide()  # (a host without Wake-on-LAN, or online: hidden, and no room taken)
@@ -1523,7 +1530,7 @@ class HeadRowTest(UiCase):
                 self.assertEqual(head.heightForWidth(width), y - y0, (name, width))  # as tall as what it placed
                 shown_buttons = [w for i, w in enumerate(new) if i >= 2 and w.text() != "☰"]
                 for w, b in zip(shown_buttons, buttons):  # each keeps its own height
-                    self.assertEqual(b.height(), w.sizeHint().height(), (name, width, w.text()))
+                    self.assertEqual(b.height(), min(w.sizeHint().height(), w.maximumHeight()), (name, width, w.text()))
                 extra = {"Backup Jobs…": 6} if name == "guests" else {}
                 by_place = {(b.x(), b.y()): w for w, b in zip(shown_buttons, buttons)}
                 for line, below in zip(lines, lines[1:]):  # a row holds as many as fit: the next one did not
@@ -1531,6 +1538,8 @@ class HeadRowTest(UiCase):
                     need = max(b.right() for b in line) + 1 + spacing + extra.get(by_place[(nxt.x(), nxt.y())].text(), 0)
                     self.assertGreater(need + nxt.width(), x0 + width, (name, width))
                 self.assertEqual(new[0].geometry().topLeft(), QPoint(x0, y0), name)
+                natural = max(new[0].sizeHint().width(), new[0].minimumSizeHint().width())
+                self.assertLessEqual(new[0].geometry().width(), natural, (name, width))  # no wider than its text
                 if name != "guests":
                     self.assertEqual(new[-1].geometry().right(), x0 + width - 1, width)  # ☰ stays at the right end
             btns = [w for w in new[2:] if w.text() != "☰"]  # just as wide as all the buttons: one row of them
