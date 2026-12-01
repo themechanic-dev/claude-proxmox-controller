@@ -130,8 +130,8 @@ class ClaudeWindow(QDialog):
         apps.setColumnStretch(1, 1)
         apps_box = card(label("Claude apps on this computer", "heading"))
         apps_box.layout().addLayout(apps)
-        apps_box.layout().addWidget(label("A new conversation in Claude Code picks the connector up; Claude Desktop "
-                                          "reads it when it starts (quit and open it again).", "caption", wrap=True))
+        self.apps_note = label("", "caption", wrap=True)
+        apps_box.layout().addWidget(self.apps_note)
         lay.addWidget(apps_box)
 
         # one host
@@ -252,6 +252,11 @@ class ClaudeWindow(QDialog):
             state.setText("Connected" if connected else "Not connected")
             btn.setText("Disconnect" if connected else "Connect")
             btn.setEnabled(not self.win.demo)  # (the demo writes nothing to the Claude apps: the plugin connects)
+        self.apps_note.setText(
+            "The demo connects no Claude app: Claude reaches these pretend hosts through the Proxmox Controller "
+            "plugin, which starts proxmox-controller-mcp." if self.win.demo else
+            "A new conversation in Claude Code picks the connector up; Claude Desktop reads it when it starts (quit "
+            "and open it again).")
         self.show_host()
 
     def show_host(self) -> None:

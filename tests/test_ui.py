@@ -18,7 +18,8 @@ try:
     from PySide6.QtCore import QPoint, Qt
     from PySide6.QtGui import QColor, QIcon
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QDialog, QFrame, QLabel, QStyleOptionViewItem, QToolButton
+    from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFrame, QLabel, QStyleOptionViewItem,
+                                   QToolButton)
 except ImportError:  # pragma: no cover - the core tests still run with plain python3
     QApplication = None
 
@@ -157,6 +158,19 @@ class UiCase(unittest.TestCase):
         self.runner.close()
         for p in self.patches:
             p.stop()
+
+    def assert_fits_a_short_screen(self, dlg, room):
+        """The window within the screen (room), its body scrolling, nothing in it squeezed, and its buttons at its
+        bottom in sight (01/12: on Windows at 1024×768 New VM's Create lay under the taskbar)."""
+        QApplication.processEvents()
+        self.assertLessEqual(dlg.height(), room)
+        body = dlg.findChild(widgets.ScrollBody)
+        self.assertGreater(body.verticalScrollBar().maximum(), 0)  # it scrolls …
+        inner = body.widget()
+        self.assertGreaterEqual(inner.height(), inner.layout().totalHeightForWidth(inner.width()))  # … not squeezed
+        for box in dlg.findChildren(QDialogButtonBox):
+            self.assertTrue(box.isVisible())
+            self.assertLessEqual(box.mapTo(dlg, QPoint(0, box.height())).y(), dlg.height())
 
     def usb_items(self, hw):
         return {hw.usb.item(i).data(Qt.ItemDataRole.UserRole): hw.usb.item(i) for i in range(hw.usb.count())}
@@ -1067,6 +1081,20 @@ class AgentSetupTest(UiCase):
         self.assertLessEqual((pm.width(), pm.height()), (dlg.picture.width(), dlg.picture.height()))
         self.assertTrue(dlg.need.isVisibleTo(dlg))  # (before the install: it says what the console must show)
 
+    def test_a_short_screen_scrolls_the_steps(self):
+        """Install Guest Agent for Windows, with its steps and the console's picture, on a short screen: it scrolls,
+        Install and Close in sight (01/12)."""
+        g = self.cluster().guests[200]
+        g.update(status="running", agent=1, agent_down=True)
+        g.setdefault("extra", {}).update(ostype="win11")
+        with mock.patch.object(widgets, "screen_room", lambda w: 500):
+            dlg = agent_setup.AgentSetupDialog(None, self.client, self.runner, self.guest(200))
+            self.addCleanup(dlg.close)
+            dlg.show()
+            self.assertTrue(wait_until(lambda: dlg.install_btn.isEnabled() and not dlg.shot.isNull()))
+            self.assert_fits_a_short_screen(dlg, 500)
+            self.assertLessEqual(dlg.install_btn.mapTo(dlg, QPoint(0, dlg.install_btn.height())).y(), dlg.height())
+
     def test_linux_with_the_agent_off_restarts_once(self):
         self.cluster().guests[201]["agent"] = 0
         dlg = agent_setup.AgentSetupDialog(None, self.client, self.runner, self.guest(201))
@@ -1183,6 +1211,18 @@ class GuestDialogsTest(UiCase):
     def guest(self, vmid):
         pve = self.client()
         return next(g for g in pve.guests() if g["vmid"] == vmid)
+
+    def test_edit_and_new_container_on_a_short_screen(self):
+        """Edit (752 points tall for a container) and New Container (812): their form scrolls on a short screen,
+        Save/Create in sight (01/12)."""
+        with mock.patch.object(widgets, "screen_room", lambda w: 500):
+            for dlg in (guest_dialogs.EditGuestDialog(None, self.client, self.runner, self.guest(102)),
+                        guest_dialogs.EditGuestDialog(None, self.client, self.runner, self.guest(201)),
+                        guest_dialogs.CreateContainerDialog(None, self.client, self.runner, ["pve"])):
+                self.addCleanup(dlg.close)
+                dlg.show()
+                self.assertTrue(wait_until(dlg.isEnabled))
+                self.assert_fits_a_short_screen(dlg, 500)
 
     def test_edit_container(self):
         dlg = guest_dialogs.EditGuestDialog(None, self.client, self.runner, self.guest(102))
@@ -2106,6 +2146,30 @@ class VmDialogTest(UiCase):
         self.assertEqual(self.cluster().uploaded, {"Win11_24H2_English_x64.iso": 3 << 20})
         self.assertFalse(dlg.upload_progress.isVisible())
 
+    def test_a_short_screen_scrolls_the_form(self):
+        """01/12, the final 1.3.0 setup on Windows at 1024×768: New VM was taller than the screen — Create and Cancel
+        under the taskbar, and the window could not be made shorter (1.2.0 the same). On a short screen its form
+        scrolls; with the hardware rows opened, too."""
+        with mock.patch.object(widgets, "screen_room", lambda w: 600):
+            dlg = self.dialog()
+            self.addCleanup(dlg.close)
+            dlg.show()
+            self.assert_fits_a_short_screen(dlg, 600)
+            dlg.hw_change.click()
+            self.assert_fits_a_short_screen(dlg, 600)
+        # a screen tall enough: no scroll bar, the window as tall as all it holds (as before)
+        with mock.patch.object(widgets, "screen_room", lambda w: 5000):
+            big = self.dialog()
+            self.addCleanup(big.close)
+            big.show()
+            self.assertTrue(wait_until(lambda: big.body.height() >= big.body.heightForWidth(big.body.width())))
+            self.assertEqual(big.body.verticalScrollBar().maximum(), 0)
+            # what it holds grows after it was sized (01/12: 3 px, a template read later): the window grows with it
+            # instead of showing a scroll bar
+            before = big.height()
+            big.body.widget().layout().addWidget(QLabel("one more line\nand another"))
+            self.assertTrue(wait_until(lambda: big.height() > before and big.body.verticalScrollBar().maximum() == 0))
+
     def test_new_vm_display_sound_and_usb(self):
         dlg = self.dialog()
         hw = dlg.hw
@@ -2857,6 +2921,12 @@ class BackupsTest(UiCase):
         dlg = backups.BackupsDialog(None, self.client, self.runner, self.guest(vmid))
         self.assertTrue(wait_until(lambda: dlg.storage.count()))
         return dlg
+
+    def test_opens_within_a_short_screen(self):
+        with mock.patch.object(widgets, "screen_room", lambda w: 500):
+            dlg = self.dialog(101)
+            self.addCleanup(dlg.close)
+        self.assertEqual((dlg.width(), dlg.height()), (720, 500))  # (720 × 740 where the screen has room)
 
     def test_progress_lines(self):
         self.assertEqual(backups.progress_of("INFO:  42% (13.5 GiB of 32.0 GiB) in 1m 20s, read: 120 MiB/s"),
@@ -4203,6 +4273,15 @@ class ConnectorTest(UiCase):
         self.assertTrue(dlg.enabled.isChecked())
         self.assertIn("set up", dlg.access.text())
         self.assertFalse(dlg.code_btn.isEnabled())  # demo mode: nothing is written to the Claude apps
+        # … and it says why Connect is grey, and what does connect (01/12, the test on Windows)
+        self.assertIn("Proxmox Controller plugin", dlg.apps_note.text())
+        with mock.patch.object(claude_window.claude_connect, "code_connected", lambda: False), \
+                mock.patch.object(claude_window.claude_connect, "desktop_connected", lambda: False), \
+                mock.patch.object(self.win, "demo", False):
+            dlg.refresh()
+            self.assertTrue(dlg.code_btn.isEnabled())
+            self.assertIn("A new conversation in Claude Code picks the connector up", dlg.apps_note.text())
+        dlg.refresh()
         self.assertTrue(dlg.rows[0].buttons["on"].isChecked())  # Read
         dlg.set_switch("read", "ask")
         self.assertEqual(claude_policy.host_switches(self.win.settings, "demo-pve")["read"], "ask")

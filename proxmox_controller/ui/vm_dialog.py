@@ -19,7 +19,7 @@ from ..core.vmspec import (PROFILES, VIRTIO_AS_SYSTEM, VMNAME, WINDOWS, is_virti
                            iso_name_from_url, looks_like_windows, vm_params)
 from .startup_fields import StartupFields
 from .vm_hardware import HardwareFields
-from .widgets import FlowLayout, button, confirm, error, fit_to_width, gib, label
+from .widgets import FlowLayout, ScrollBody, button, confirm, error, fit_to_width, gib, label
 from .worker import Runner
 
 ISO_NAME = re.compile(r"^[A-Za-z0-9._-]+\.iso$", re.IGNORECASE)
@@ -383,9 +383,13 @@ class CreateVmDialog(_Busy, QDialog):
         start_row.addStretch(1)
         form.addRow("", start_row)
         self.startup = StartupFields(form, self.onboot, lambda: fit_to_width(self, 600))
-        lay.addLayout(form)
+        middle = QVBoxLayout()  # the form and its hint: they scroll on a screen too short for them (ScrollBody)
+        middle.setSpacing(12)
+        middle.addLayout(form)
         self.hint = label("", "caption", wrap=True)
-        lay.addWidget(self.hint)
+        middle.addWidget(self.hint)
+        self.body = ScrollBody(middle)
+        lay.addWidget(self.body, 1)
         self.status = label("", "dim", wrap=True)
         lay.addWidget(self.status)
         self.steps = _Steps()

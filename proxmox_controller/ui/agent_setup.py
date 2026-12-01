@@ -20,7 +20,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QVBoxLayo
 from ..core import guestfiles, screen
 from ..core.pve import Pve, PveError, agent_enabled
 from . import theme
-from .widgets import DialogHead, button, card, error, fit_to_width, guest_card, label
+from .widgets import DialogHead, ScrollBody, button, card, error, fit_to_width, guest_card, label
 
 VIRTIO_URL = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
 LINUX_COMMAND = ("sudo sh -c 'if command -v apt-get >/dev/null; then apt-get install -y qemu-guest-agent; "
@@ -57,8 +57,10 @@ class AgentSetupDialog(QDialog):
         self.after_restart = "wait"  # what the Restart VM button goes on with: "type" (a new CD drive) or "wait"
         self.setWindowTitle(f"Install the guest agent — VM {self.vmid}")
         self.setModal(False)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 20, 20, 16)  # as every window of a guest (widgets.DialogHead)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(20, 20, 20, 16)  # as every window of a guest (widgets.DialogHead)
+        outer.setSpacing(12)
+        lay = QVBoxLayout()  # all but the state and the buttons: it scrolls on a screen too short for it (ScrollBody)
         lay.setSpacing(12)
         lay.addWidget(DialogHead("agent", "Install the QEMU guest agent",
                                  "The guest agent lets this app copy files, show the VM's addresses and run commands "
@@ -97,8 +99,9 @@ class AgentSetupDialog(QDialog):
         lay.addWidget(self.yes_btn)
         self.need = label("", "caption", wrap=True)
         lay.addWidget(self.need)
+        outer.addWidget(ScrollBody(lay), 1)
         self.status = label("", "dim", wrap=True)
-        lay.addWidget(self.status)
+        outer.addWidget(self.status)
         row = QHBoxLayout()
         self.restart_btn = button("Restart VM", "", "Restarts the VM from Proxmox, so it gets the agent's channel")
         self.restart_btn.clicked.connect(self._restart)
@@ -110,7 +113,7 @@ class AgentSetupDialog(QDialog):
         self.install_btn.clicked.connect(self.install)
         row.addWidget(self.close_btn)
         row.addWidget(self.install_btn)
-        lay.addLayout(row)
+        outer.addLayout(row)
         for w in (self.password, self.type_password, self.yes_btn, self.restart_btn):
             w.hide()
         self.install_btn.setEnabled(False)

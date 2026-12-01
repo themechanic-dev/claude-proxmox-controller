@@ -16,7 +16,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
 
 from ..core import jobs
 from ..core.pve import Pve, backup_kind, backup_name
-from .widgets import DialogHead, button, card, confirm, error, fit_to_width, gib, guest_line, label, lock_icon
+from .widgets import (DialogHead, button, card, confirm, error, fit_to_width, gib, guest_line, label, lock_icon,
+                      resize_on_screen)
 from .worker import Runner
 
 MODES = (("snapshot", "Snapshot — it keeps running"), ("suspend", "Suspend — paused for a moment"),
@@ -329,7 +330,7 @@ class BackupsDialog(_BackupList, QDialog):
         self.table.setMinimumHeight(140)  # (with the head, the window still fits a 768-high screen)
         lay.addWidget(self.table, 1)
         lay.addLayout(self._actions())
-        self.resize(720, 740)
+        resize_on_screen(self, 720, 740)  # (shorter on a 768-high screen: the table takes what is left)
         self.load()
 
     def _node(self, b: dict) -> str:

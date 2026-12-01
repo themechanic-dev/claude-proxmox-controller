@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QLayout, QLayoutItem,
-                               QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget)
+                               QMessageBox, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from .theme import refresh_widget_style
 
@@ -493,15 +493,91 @@ def confirm(parent: QWidget, title: str, text: str, action: str, destructive: bo
     return {"go": True, "instead": "instead"}.get(dlg.choice, False)
 
 
+FRAME_ROOM = 44  # a window's title bar and borders, which the screen's available area still counts (~39 Windows 11)
+SHORTEST = 360  # however small the screen, a window is not made shorter than this to fit it
+
+
+def screen_room(widget: QWidget) -> int:
+    """How tall a window may be on the screen it opens on: the screen less its taskbar or panel, and less a title
+    bar. A dialog not shown yet opens over its parent: that window's screen."""
+    anchor = widget
+    if not widget.isVisible() and widget.parentWidget() is not None:
+        anchor = widget.parentWidget().window()
+    screen = anchor.screen() or QGuiApplication.primaryScreen()
+    if screen is None:
+        return 1 << 20
+    return max(SHORTEST, screen.availableGeometry().height() - FRAME_ROOM)
+
+
+def resize_on_screen(window: QWidget, width: int, height: int) -> None:
+    """resize(), but never taller than the screen the window opens on (one the user may make smaller)."""
+    window.resize(width, min(height, screen_room(window)))
+
+
+class ScrollBody(QScrollArea):
+    """The tall middle of a dialog — its form: on a screen too short for the whole window it scrolls, and the
+    buttons under it stay in sight (01/12, Windows at 1024×768: New VM's Create and Cancel lay under the taskbar,
+    and the window could not be made shorter). To the dialog's layout it is as tall as all it holds, so
+    fit_to_width sizes the window as before wherever it fits, and caps it at the screen where it does not."""
+
+    def __init__(self, content: QLayout):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)  # (it wraps; it never runs wide)
+        body = QWidget()
+        content.setContentsMargins(0, 0, 0, 0)  # (as the layout it was before, inside the dialog's own)
+        body.setLayout(content)
+        self.setWidget(body)
+        self.verticalScrollBar().rangeChanged.connect(self._bar)
+
+    def _bar(self, _low: int, high: int) -> None:
+        """What it holds grew after the window was sized (an answer that came later, measured 01/12: 3 px): the
+        window grows with it as far as its screen lets it — a scroll bar only where the screen is too short."""
+        win = self.window()
+        if high > 0 and win is not self and win.isVisible() and win.height() < screen_room(win):
+            QTimer.singleShot(0, self, self._grow)
+
+    def _grow(self) -> None:
+        win = self.window()
+        if win.isVisible():
+            fit_to_width(win, win.minimumWidth())
+
+    def _content(self) -> QLayout:
+        return self.widget().layout()
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        lay, m = self._content(), 2 * self.frameWidth()
+        if lay.hasHeightForWidth():
+            return lay.totalHeightForWidth(width - m) + m
+        return lay.totalSizeHint().height() + m
+
+    def sizeHint(self) -> QSize:
+        s, m = self._content().totalSizeHint(), 2 * self.frameWidth()
+        return QSize(s.width() + m, s.height() + m)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(self._content().totalMinimumSize().width() + 2 * self.frameWidth(), 80)
+
+
 def fit_to_width(dialog: QWidget, width: int) -> None:
     """Size a dialog for `width`. Qt does not size top-level windows by height-for-width, so dialogs with
     wrapped text opened too short and squeezed their form fields over each other (measured: 580 px given,
-    648 px needed at 560 px wide)."""
+    648 px needed at 560 px wide). A dialog with a ScrollBody is never made taller than its screen: its body
+    scrolls there instead."""
     dialog.setMinimumWidth(width)
     lay = dialog.layout()
+    bodies = dialog.findChildren(ScrollBody)
+    for body in bodies:
+        body.updateGeometry()  # (what it holds may have changed: the dialog's layout asks it again)
     w = max(width, dialog.width() if dialog.isVisible() else width)
     h = lay.heightForWidth(w) if lay is not None and lay.hasHeightForWidth() else dialog.sizeHint().height()
     h = max(h, dialog.sizeHint().height() if lay is None or not lay.hasHeightForWidth() else h)
+    if bodies:
+        h = min(h, screen_room(dialog))
     dialog.setMinimumHeight(h)
     dialog.resize(w, h)
 

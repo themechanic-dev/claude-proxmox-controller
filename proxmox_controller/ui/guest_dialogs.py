@@ -20,8 +20,8 @@ from .chart import LineChart, align
 from .startup_fields import StartupFields
 from .theme import colors
 from .vm_hardware import HardwareFields
-from .widgets import (DialogHead, boxed, button, confirm, error, fit_to_width, gib, guest_card, guest_line, info,
-                      label, mem_text)
+from .widgets import (DialogHead, ScrollBody, boxed, button, confirm, error, fit_to_width, gib, guest_card,
+                      guest_line, info, label, mem_text)
 from .worker import Runner
 
 HOSTNAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9-]{1,63})*$")
@@ -173,9 +173,12 @@ class EditGuestDialog(_GuestDialog):
         form.addRow("", self.onboot)
         self.startup = StartupFields(form, self.onboot, lambda: fit_to_width(self, self.width_))
         form.addRow("Notes", self.notes)
-        self.lay.addWidget(boxed(form))
-        self.lay.addWidget(label("A disk can only grow, never shrink. CPU and memory changes apply at once to "
-                                 "containers; a VM may need a restart.", "caption", wrap=True))
+        middle = QVBoxLayout()  # the form and its note: they scroll on a screen too short for them (ScrollBody)
+        middle.setSpacing(12)
+        middle.addWidget(boxed(form))
+        middle.addWidget(label("A disk can only grow, never shrink. CPU and memory changes apply at once to "
+                               "containers; a VM may need a restart.", "caption", wrap=True))
+        self.lay.addWidget(ScrollBody(middle), 1)
         self.lay.addWidget(self.status)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Save).setProperty("kind", "suggested")
@@ -873,7 +876,7 @@ class CreateContainerDialog(QDialog):
             form.addRow("", cb)
             if cb is self.onboot:
                 self.startup = StartupFields(form, self.onboot, lambda: fit_to_width(self, 560))
-        lay.addLayout(form)
+        lay.addWidget(ScrollBody(form), 1)  # (scrolls on a screen too short for it)
         self.status = label("", "dim", wrap=True)
         lay.addWidget(self.status)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
