@@ -25,7 +25,7 @@ from ..core.connector_link import LinkServer
 from ..core.connector_tools import TOOLS, Context, Image, ToolError, check
 from ..core.pve import Host, Pve, PveError
 from . import hazard, theme
-from .widgets import button, fit_to_width, label
+from .widgets import button, fit_to_width, label, screen_of
 
 ASK_TIMEOUT_S = 120
 REFUSED_403 = ("Proxmox refused it: Claude's token has no privilege for this. The switch for it may be Off, or "
@@ -213,7 +213,7 @@ class ApprovalDialog(QDialog):
         self.timer.start(1000)
         self._tick(first=True)
         fit_to_width(self, 560)  # as tall as its wrapped lines need: nothing cut, nothing on top of another
-        screen = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        screen = screen_of(self).availableGeometry()  # (not self.screen(): see widgets.screen_of)
         if self.minimumHeight() > screen.height() * 0.92:  # (a small screen: as tall as it has)
             self.setMinimumHeight(int(screen.height() * 0.92))
             self.resize(self.width(), self.minimumHeight())

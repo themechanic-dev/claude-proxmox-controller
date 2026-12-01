@@ -158,6 +158,10 @@ class UiCase(unittest.TestCase):
         self.runner.close()
         for p in self.patches:
             p.stop()
+        # no window may have asked QWidget.screen(): it makes Python's QScreen the window's child, and the cyclic GC
+        # then deletes Qt's own screen (crashed the Windows test run, 01/12 — widgets.screen_of)
+        import shiboken6
+        self.assertNotIn("parent", shiboken6.dump(QApplication.primaryScreen()))
 
     def assert_fits_a_short_screen(self, dlg, room):
         """The window within the screen (room), its body scrolling, nothing in it squeezed, and its buttons at its
@@ -168,6 +172,8 @@ class UiCase(unittest.TestCase):
         self.assertGreater(body.verticalScrollBar().maximum(), 0)  # it scrolls …
         inner = body.widget()
         self.assertGreaterEqual(inner.height(), inner.layout().totalHeightForWidth(inner.width()))  # … not squeezed
+        self.assertLessEqual(inner.width(), body.viewport().width())  # … nothing cut off at the right
+        self.assertEqual(body.focusPolicy(), Qt.FocusPolicy.NoFocus)  # (the fields take the focus, as before)
         for box in dlg.findChildren(QDialogButtonBox):
             self.assertTrue(box.isVisible())
             self.assertLessEqual(box.mapTo(dlg, QPoint(0, box.height())).y(), dlg.height())
@@ -2157,18 +2163,85 @@ class VmDialogTest(UiCase):
             self.assert_fits_a_short_screen(dlg, 600)
             dlg.hw_change.click()
             self.assert_fits_a_short_screen(dlg, 600)
-        # a screen tall enough: no scroll bar, the window as tall as all it holds (as before)
+        # a screen tall enough: no scroll bar, the window as tall as all it holds and as wide as before, nothing cut
+        # off at the right — Windows 11 too, whose row of fields wants more than the 600 points (the second eye, 01/12:
+        # Upload…, Get VirtIO ISO and Change… were cut off)
         with mock.patch.object(widgets, "screen_room", lambda w: 5000):
             big = self.dialog()
             self.addCleanup(big.close)
             big.show()
-            self.assertTrue(wait_until(lambda: big.body.height() >= big.body.heightForWidth(big.body.width())))
-            self.assertEqual(big.body.verticalScrollBar().maximum(), 0)
+            for profile in ("linux", "win11", "win10"):
+                big.profile.setCurrentIndex(big.profile.findData(profile))
+                self.assertTrue(wait_until(lambda: big.body.height() >= big.body.heightForWidth(big.body.width())))
+                self.assertEqual(big.body.verticalScrollBar().maximum(), 0, profile)
+                self.assertEqual(big.width(), 600, profile)
+                self.assertLessEqual(big.body.widget().width(), big.body.viewport().width(), profile)
+                for w in (big.upload_btn, big.virtio_btn, big.hw_change, big.host_cpu):
+                    if w.isVisibleTo(big):
+                        right = w.mapTo(big.body.widget(), QPoint(w.width(), 0)).x()
+                        self.assertLessEqual(right, big.body.viewport().width(), (profile, w.text()))
+            big.profile.setCurrentIndex(big.profile.findData("linux"))
             # what it holds grows after it was sized (01/12: 3 px, a template read later): the window grows with it
             # instead of showing a scroll bar
             before = big.height()
             big.body.widget().layout().addWidget(QLabel("one more line\nand another"))
             self.assertTrue(wait_until(lambda: big.height() > before and big.body.verticalScrollBar().maximum() == 0))
+
+    def test_the_room_a_screen_leaves(self):
+        """The screen less its taskbar and a title bar — found by position (QWidget.screen() asked of a dialog not
+        shown yet corrupted the heap on Windows, 01/12) — and, where Wayland says nothing of the panels, less a top
+        bar too."""
+        from PySide6.QtGui import QGuiApplication
+        avail = QGuiApplication.primaryScreen().availableGeometry().height()
+        dlg = QDialog()  # (not shown, no parent: the primary screen)
+        self.assertEqual(widgets.screen_room(dlg), avail - widgets.FRAME_ROOM)
+        self.assertIs(widgets.screen_of(dlg), QGuiApplication.primaryScreen())
+        # the mechanism (memory, 03/11): QWidget.screen() makes Python's QScreen a child of the window, and when the
+        # cyclic GC takes the window Python deletes Qt's own screen — "no screens available", the heap corrupted
+        import shiboken6
+        shown = QDialog()
+        shown.show()
+        for w in (dlg, shown):
+            widgets.screen_room(w)
+            self.assertNotIn("parent", shiboken6.dump(QGuiApplication.primaryScreen()))
+        shown.close()
+        with mock.patch.object(QGuiApplication, "platformName", lambda: "wayland"):  # (offscreen: no panels either)
+            self.assertEqual(widgets.screen_room(dlg), avail - widgets.FRAME_ROOM - widgets.PANEL_ROOM)
+        with mock.patch.object(QGuiApplication, "primaryScreen", lambda: None), \
+                mock.patch.object(QGuiApplication, "screenAt", lambda p: None):
+            self.assertGreater(widgets.screen_room(dlg), 10_000)  # no screen at all: no cap
+
+    def test_the_wheel_scrolls_the_form_not_a_field(self):
+        """While the form scrolls, the wheel over a field not being edited scrolls the form and leaves the field's
+        value (the second eye, 01/12: Memory 2048→1536 and the operating system Linux→Windows 11 on the way down).
+        A field being edited still takes it."""
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QWheelEvent
+
+        def wheel(field, steps=-1):
+            ev = QWheelEvent(QPointF(5, 5), QPointF(field.mapToGlobal(QPoint(5, 5))), QPoint(0, 0), QPoint(0, 120 * steps),
+                             Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+            QApplication.sendEvent(field, ev)
+
+        with mock.patch.object(widgets, "screen_room", lambda w: 500):
+            dlg = self.dialog()
+            self.addCleanup(dlg.close)
+            dlg.show()
+            QApplication.processEvents()
+            bar = dlg.body.verticalScrollBar()
+            self.assertGreater(bar.maximum(), 0)
+            memory, profile = dlg.memory.value(), dlg.profile.currentIndex()
+            for field in (dlg.memory, dlg.profile, dlg.cores, dlg.disk):
+                self.assertNotEqual(field.focusPolicy(), Qt.FocusPolicy.WheelFocus)  # (the wheel does not pick it)
+            wheel(dlg.memory)
+            wheel(dlg.profile)
+            self.assertEqual((dlg.memory.value(), dlg.profile.currentIndex()), (memory, profile))
+            self.assertGreater(bar.value(), 0)  # the form went down instead
+            dlg.memory.setFocus()  # being edited: the wheel is its own, as before
+            QApplication.processEvents()
+            if dlg.memory.hasFocus():  # (offscreen gives focus only to an active window)
+                wheel(dlg.memory)
+                self.assertNotEqual(dlg.memory.value(), memory)
 
     def test_new_vm_display_sound_and_usb(self):
         dlg = self.dialog()
@@ -2923,10 +2996,18 @@ class BackupsTest(UiCase):
         return dlg
 
     def test_opens_within_a_short_screen(self):
-        with mock.patch.object(widgets, "screen_room", lambda w: 500):
+        with mock.patch.object(widgets, "screen_room", lambda w: 700):  # (a 768 screen less the taskbar and title)
             dlg = self.dialog(101)
             self.addCleanup(dlg.close)
-        self.assertEqual((dlg.width(), dlg.height()), (720, 500))  # (720 × 740 where the screen has room)
+            dlg.show()
+            QApplication.processEvents()
+            self.assertEqual((dlg.width(), dlg.height()), (720, 700))  # (720 × 740 where the screen has room)
+        with mock.patch.object(widgets, "screen_room", lambda w: 5000):
+            roomy = self.dialog(101)
+            self.addCleanup(roomy.close)
+            roomy.show()
+            QApplication.processEvents()
+            self.assertEqual((roomy.width(), roomy.height()), (720, 740))
 
     def test_progress_lines(self):
         self.assertEqual(backups.progress_of("INFO:  42% (13.5 GiB of 32.0 GiB) in 1m 20s, read: 120 MiB/s"),

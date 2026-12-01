@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QLayout, QLayoutItem,
-                               QMessageBox, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QDialog, QDialogButtonBox, QFrame,
+                               QHBoxLayout, QLabel, QLayout, QLayoutItem, QMessageBox, QProgressBar, QPushButton,
+                               QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from .theme import refresh_widget_style
 
@@ -494,19 +495,33 @@ def confirm(parent: QWidget, title: str, text: str, action: str, destructive: bo
 
 
 FRAME_ROOM = 44  # a window's title bar and borders, which the screen's available area still counts (~39 Windows 11)
+PANEL_ROOM = 32  # Wayland says nothing of the panels (GNOME's top bar): the available area is the whole screen
 SHORTEST = 360  # however small the screen, a window is not made shorter than this to fit it
+
+
+def screen_of(widget: QWidget):
+    """The screen a window is on — or, not shown yet, opens on: its parent's. Found by position, not with
+    QWidget.screen(): asked of a dialog not shown yet, on Windows (offscreen, PySide6 6.11), that corrupted the
+    heap — measured 01/12: the test run crashed 2 times in 2 with it, 0 in 1 without."""
+    point = None
+    if widget.isVisible():
+        point = widget.mapToGlobal(widget.rect().center())
+    elif widget.parentWidget() is not None and widget.parentWidget().window().isVisible():
+        point = widget.parentWidget().window().frameGeometry().center()
+    return (QGuiApplication.screenAt(point) if point is not None else None) or QGuiApplication.primaryScreen()
 
 
 def screen_room(widget: QWidget) -> int:
     """How tall a window may be on the screen it opens on: the screen less its taskbar or panel, and less a title
-    bar. A dialog not shown yet opens over its parent: that window's screen."""
-    anchor = widget
-    if not widget.isVisible() and widget.parentWidget() is not None:
-        anchor = widget.parentWidget().window()
-    screen = anchor.screen() or QGuiApplication.primaryScreen()
+    bar."""
+    screen = screen_of(widget)
     if screen is None:
         return 1 << 20
-    return max(SHORTEST, screen.availableGeometry().height() - FRAME_ROOM)
+    avail = screen.availableGeometry()
+    room = avail.height() - FRAME_ROOM
+    if QGuiApplication.platformName().startswith("wayland") and avail == screen.geometry():
+        room -= PANEL_ROOM
+    return max(SHORTEST, room)
 
 
 def resize_on_screen(window: QWidget, width: int, height: int) -> None:
@@ -518,22 +533,46 @@ class ScrollBody(QScrollArea):
     """The tall middle of a dialog — its form: on a screen too short for the whole window it scrolls, and the
     buttons under it stay in sight (01/12, Windows at 1024×768: New VM's Create and Cancel lay under the taskbar,
     and the window could not be made shorter). To the dialog's layout it is as tall as all it holds, so
-    fit_to_width sizes the window as before wherever it fits, and caps it at the screen where it does not."""
+    fit_to_width sizes the window as before wherever it fits, and caps it at the screen where it does not.
+    What it holds is never wider than what shows of it (a field narrower, as before, rather than cut off); it
+    takes no focus of its own; and while it scrolls, the wheel over a field not being edited scrolls the form."""
 
     def __init__(self, content: QLayout):
         super().__init__()
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # (the fields take it, as before: nothing to see on the area)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)  # (it wraps; it never runs wide)
         body = QWidget()
+        # as wide as what shows, whatever the fields' widest wish: a scroll area otherwise makes it as wide as their
+        # minimum, and the right of it is cut off (the second eye, 01/12: Upload…, Get VirtIO ISO, Change… gone)
+        body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         content.setContentsMargins(0, 0, 0, 0)  # (as the layout it was before, inside the dialog's own)
         body.setLayout(content)
         self.setWidget(body)
+        self._catch_wheels()
         self.verticalScrollBar().rangeChanged.connect(self._bar)
+
+    def _catch_wheels(self) -> None:
+        for field in self.widget().findChildren(QAbstractSpinBox) + self.widget().findChildren(QComboBox):
+            if field.focusPolicy() == Qt.FocusPolicy.WheelFocus:
+                field.setFocusPolicy(Qt.FocusPolicy.StrongFocus)  # (a turn of the wheel does not pick it)
+            field.installEventFilter(self)
+
+    def eventFilter(self, obj, event) -> bool:
+        """The wheel over a field not being edited scrolls the form, not the field's value — while the form scrolls
+        (the second eye, 01/12: Memory 2048→1536 and the operating system Linux→Windows 11 on the way down)."""
+        if (event.type() == QEvent.Type.Wheel and isinstance(obj, (QAbstractSpinBox, QComboBox))
+                and not obj.hasFocus() and self.verticalScrollBar().maximum() > 0):
+            QApplication.sendEvent(self.verticalScrollBar(), event)
+            return True
+        return super().eventFilter(obj, event)
 
     def _bar(self, _low: int, high: int) -> None:
         """What it holds grew after the window was sized (an answer that came later, measured 01/12: 3 px): the
         window grows with it as far as its screen lets it — a scroll bar only where the screen is too short."""
+        if high > 0:
+            self._catch_wheels()  # (fields that came later)
         win = self.window()
         if high > 0 and win is not self and win.isVisible() and win.height() < screen_room(win):
             QTimer.singleShot(0, self, self._grow)

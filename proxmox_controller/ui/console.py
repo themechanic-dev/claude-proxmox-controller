@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QHBoxLayout, QP
 
 from ..core import screen
 from ..core.rfb import RfbClient, qnum_from_evdev, qnum_from_windows
-from .widgets import DialogHead, button, label
+from .widgets import DialogHead, button, label, screen_of
 
 
 def _v(x) -> int:
@@ -555,7 +555,7 @@ class ConsoleWindow(QWidget):
         maximised it or gone full screen)."""
         if self.isMaximized() or self.isFullScreen():
             return
-        screen = (self.screen() or QGuiApplication.primaryScreen()).availableGeometry()
+        screen = screen_of(self).availableGeometry()  # (not self.screen(): see widgets.screen_of)
         bar = self.layout().itemAt(0).widget().sizeHint().height()
         self.resize(min(w, int(screen.width() * 0.95)), min(h + bar, int(screen.height() * 0.95)))
 
