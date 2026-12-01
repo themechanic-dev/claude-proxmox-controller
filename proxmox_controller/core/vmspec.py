@@ -13,10 +13,12 @@ VMNAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,61}[A-Za-z0-9])?$")
 PROFILES = {
     "linux": {"label": "Linux", "ostype": "l26", "cores": 2, "memory": 2048, "disk": 32},
     "win11": {"label": "Windows 11 / Server 2022 or newer", "ostype": "win11", "cores": 4, "memory": 8192, "disk": 64},
-    "win10": {"label": "Windows 10 / older Windows", "ostype": "win10", "cores": 2, "memory": 4096, "disk": 64},
     "other": {"label": "Other", "ostype": "other", "cores": 1, "memory": 1024, "disk": 16},
 }
-WINDOWS = ("win11", "win10")
+WINDOWS = ("win11",)  # Windows 10 is not offered: Microsoft ended it in October 2025 (the user's decision, 01/12)
+WINDOWS_10 = re.compile(r"win(?:dows)?[ _.-]?10(?!\d)", re.IGNORECASE)  # Win10_22H2_….iso, "Windows 10 Pro"
+NO_WINDOWS_10 = ("Windows 10 cannot install itself here: Microsoft ended it in October 2025. Use a Windows 11 ISO (or "
+                 "Server 2022 or newer)")  # (each caller adds how to install it by hand instead)
 # Without a CPU type the API gives QEMU's oldest, kvm64 (Proxmox's own web UI picks this one instead): no SSE4.2 or AVX,
 # which Windows 11 24H2 needs to start at all, and without which video and a desktop drawn without a GPU crawl
 # (measured 24/10 on a ready-made Ubuntu Desktop: 100 % CPU, broken sound). "host" passes all of the host's CPU.
@@ -58,6 +60,11 @@ def looks_like_windows(volid: str) -> bool:
     """An ISO whose name says Windows (Win11_25H2_English_x64.iso, windows-server-2025.iso…)."""
     name = volid.rsplit("/", 1)[-1].lower()
     return "win" in name and not is_virtio_disc(volid)
+
+
+def is_windows_10(text: str) -> bool:
+    """Whether an ISO's name or an edition says Windows 10 (Win10_22H2_English_x64v1.iso, "Windows 10 Pro")."""
+    return bool(WINDOWS_10.search(text.rsplit("/", 1)[-1]))
 
 
 VIRTIO_AS_SYSTEM = ("That ISO image is the VirtIO drivers disc, which has no Windows on it: choose the Windows ISO "

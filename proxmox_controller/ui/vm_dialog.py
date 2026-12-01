@@ -15,8 +15,8 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDia
 
 from ..core import autoinstall, cloudseed, cloudvm, setupdisc, staticnet, timezones, ubuntu_releases, winsetup
 from ..core.pve import Pve, PveError, q, upload_name
-from ..core.vmspec import (PROFILES, VIRTIO_AS_SYSTEM, VMNAME, WINDOWS, is_virtio_disc,  # noqa: F401 (tests too)
-                           iso_name_from_url, looks_like_windows, vm_params)
+from ..core.vmspec import (NO_WINDOWS_10, PROFILES, VIRTIO_AS_SYSTEM, VMNAME, WINDOWS,  # noqa: F401 (tests too)
+                           is_virtio_disc, is_windows_10, iso_name_from_url, looks_like_windows, vm_params)
 from .startup_fields import StartupFields
 from .vm_hardware import HardwareFields
 from .widgets import FlowLayout, ScrollBody, button, confirm, error, fit_to_width, gib, label
@@ -523,17 +523,20 @@ class CreateVmDialog(_Busy, QDialog):
         self.memory.setValue(prof["memory"])
         self.disk.setValue(prof["disk"])
         if self.profile.currentData() in WINDOWS:
-            self.edition.setCurrentText(winsetup.default_edition(self.profile.currentData()))
+            self.edition.setCurrentText(winsetup.DEFAULT_EDITION)
             self._pick_windows_iso()
         self._mode_changed()
 
     def _pick_windows_iso(self) -> None:
         """Windows: the ISO image moves to a Windows ISO on the host, where the one chosen is not one (the VirtIO disc
-        was once picked by mistake there, in the user's test of 24/10 — the two lists sit one above the other)."""
-        current = self.iso.currentData() or ""
-        if looks_like_windows(current):
+        was once picked by mistake there, in the user's test of 24/10 — the two lists sit one above the other) — not
+        to a Windows 10 one, which sorts first (Win10_… before Win11_…) and is not offered."""
+        def fits(volid: str) -> bool:
+            return looks_like_windows(volid) and not is_windows_10(volid)
+
+        if fits(self.iso.currentData() or ""):
             return
-        found = next((n for n in range(self.iso.count()) if looks_like_windows(self.iso.itemData(n) or "")), -1)
+        found = next((n for n in range(self.iso.count()) if fits(self.iso.itemData(n) or "")), -1)
         if found >= 0:
             self.iso.setCurrentIndex(found)
 
@@ -852,6 +855,8 @@ class CreateVmDialog(_Busy, QDialog):
                 return problem
             if not self.edition.currentText().strip():
                 return "Choose the Windows edition (as its installer lists it)."
+            if is_windows_10(self.iso.currentData() or "") or is_windows_10(self.edition.currentText()):
+                return NO_WINDOWS_10 + " — or untick Installs itself and install it by hand."
             lang = self.language.currentText().strip()
             if lang not in winsetup.LANGUAGES and not re.fullmatch(r"[a-z]{2,3}-[A-Z]{2}", lang):
                 return "The language: a code such as en-US or el-GR."

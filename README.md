@@ -112,7 +112,7 @@ Everything works without Claude too:
 
 ## Install
 
-- **Windows 10/11** — download the setup from [themechanic.store/controller](https://themechanic.store/controller)
+- **Windows 11** — download the setup from [themechanic.store/controller](https://themechanic.store/controller)
   and run it. It installs for your user and offers to add virt-viewer (the SPICE console).
 - **Ubuntu / Debian** — download the `.deb` from the same page and open it, or install from the terminal (the
   package brings virt-viewer with it):

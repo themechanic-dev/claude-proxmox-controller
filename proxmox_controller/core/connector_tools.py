@@ -23,7 +23,8 @@ from . import (autoinstall, claude_access, claude_policy, cloudseed, cloudvm, gu
 from .cloudvm import CLOUD_URL, USERNAME
 from .details import read_details
 from .pve import Host, Pve, PveError, backup_kind, backup_name
-from .vmspec import PROFILES, VIRTIO_AS_SYSTEM, VMNAME, WINDOWS, is_virtio_disc, iso_name_from_url, vm_params
+from .vmspec import (NO_WINDOWS_10, PROFILES, VIRTIO_AS_SYSTEM, VMNAME, WINDOWS, is_virtio_disc, is_windows_10,
+                     iso_name_from_url, vm_params)
 
 WAIT_S = 60          # a request waits this long for its Proxmox task; longer ones are followed with task_log
 LOG_LINES = 200      # the most lines task_log returns at a time
@@ -968,8 +969,10 @@ def _windows_setup(a: dict) -> dict | None:
         return None
     profile = a.get("profile", "linux")
     if profile not in WINDOWS:
-        raise ToolError("windows_user: only with the win11 or win10 profile.")
-    edition = a.get("edition") or winsetup.default_edition(profile)
+        raise ToolError("windows_user: only with the win11 profile.")
+    edition = a.get("edition") or winsetup.DEFAULT_EDITION
+    if is_windows_10(a["iso"]) or is_windows_10(edition):
+        raise ToolError(NO_WINDOWS_10 + " — or leave out windows_user and install it by hand.")
     rdp = bool(a.get("remote_desktop"))
     problem = winsetup.check_user(a["windows_user"], "password", rdp, edition)  # (the user types the real one)
     if problem:
@@ -2316,8 +2319,9 @@ def _tools() -> list[Tool]:
              "does — without its keep: Proxmox prunes at the job's next scheduled run.",
              {**host, "id": {"type": "string"}}, ("host", "id"), _run_job, _run_job_words),
         Tool("create_vm", "change", "Create a VM that boots an ISO image (see list_install_media). Profiles: linux, "
-             "win11 (UEFI, Secure Boot, TPM 2.0), win10, other. It gets a SPICE display, sound and a USB tablet. "
-             "Windows (win11/win10) installs itself with windows_user: the app puts an answer file on a disc of its "
+             "win11 (UEFI, Secure Boot, TPM 2.0), other. It gets a SPICE display, sound and a USB tablet. "
+             "Windows 11 (and Server 2022 or newer; not Windows 10) installs itself with windows_user: the app puts an "
+             "answer file on a disc of its "
              "own — VirtIO drivers from virtio_iso, the edition, no setup questions, that user with a password the "
              "USER types in Proxmox Controller's window (you never give or see it), optionally Remote Desktop and the "
              "dark theme, and the VirtIO guest tools with the QEMU guest agent last; at its first start (with start, "
@@ -2337,8 +2341,8 @@ def _tools() -> list[Tool]:
               "start_at_boot": {"type": "boolean"}, "start": {"type": "boolean"}, "node": {"type": "string"},
               "windows_user": {"type": "string", "description": "Windows installs itself with this user (an "
                                "administrator); the user types its password."},
-              "edition": {"type": "string", "description": "As the installer lists it. Default: Windows 11 Pro "
-                          "(win10: Windows 10 Pro). Remote Desktop needs Pro, Education, Enterprise or Server."},
+              "edition": {"type": "string", "description": "As the installer lists it. Default: Windows 11 Pro. "
+                          "Remote Desktop needs Pro, Education, Enterprise or Server."},
               "language": {"type": "string", "description": "Such as en-US or el-GR. Default: from the ISO's name, "
                            "else en-US. The keyboard is English (US)."},
               "remote_desktop": {"type": "boolean"}, "dark_theme": {"type": "boolean"},

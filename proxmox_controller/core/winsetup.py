@@ -20,9 +20,10 @@ from xml.sax.saxutils import escape
 
 ANSWER_NAME = "autounattend.xml"
 DEFAULT_LANGUAGE = "en-US"
-EDITIONS = ("Windows 11 Pro", "Windows 11 Home", "Windows 11 Education", "Windows 11 Enterprise",
-            "Windows 10 Pro", "Windows 10 Home", "Windows Server 2025 Standard (Desktop Experience)",
-            "Windows Server 2022 Standard (Desktop Experience)")
+DEFAULT_EDITION = "Windows 11 Pro"
+# Windows 11 and Server 2022 or newer: Windows 10 is not offered (Microsoft ended it in October 2025; the user, 01/12)
+EDITIONS = (DEFAULT_EDITION, "Windows 11 Home", "Windows 11 Education", "Windows 11 Enterprise",
+            "Windows Server 2025 Standard (Desktop Experience)", "Windows Server 2022 Standard (Desktop Experience)")
 LANGUAGES = ("en-US", "en-GB", "el-GR", "de-DE", "fr-FR", "es-ES", "it-IT", "nl-NL", "pt-PT", "pt-BR", "pl-PL",
              "ru-RU", "tr-TR", "sv-SE", "da-DK", "nb-NO", "fi-FI", "cs-CZ", "hu-HU", "ro-RO", "bg-BG", "uk-UA",
              "ja-JP", "ko-KR", "zh-CN", "zh-TW")
@@ -57,10 +58,6 @@ def language_of_iso(volid: str) -> str:
     return DEFAULT_LANGUAGE
 
 
-def default_edition(profile: str) -> str:
-    return "Windows 10 Pro" if profile == "win10" else "Windows 11 Pro"
-
-
 def has_remote_desktop(edition: str) -> bool:
     """Home has no Remote Desktop server (only the client)."""
     return "home" not in edition.lower()
@@ -76,7 +73,7 @@ def driver_folder(edition: str) -> str:
     for year, folder in (("2025", "2k25"), ("2022", "2k22"), ("2019", "2k19"), ("2016", "2k16")):
         if "server" in e and year in e:
             return folder
-    return "w10" if "windows 10" in e else "w11"
+    return "w11"
 
 
 def computer_name(vm_name: str) -> str:
@@ -167,16 +164,10 @@ def first_logon_commands(*, remote_desktop: bool, dark: bool, guest_tools: bool)
     return out
 
 
-def product_key(edition: str) -> str:
-    """The answer file's <ProductKey>, never with a key — the user's choice (24/10: "Όχι κλειδί", not even Microsoft's
-    generic one): Setup then shows its product key page, and the app answers it with "I don't have a product key"
-    (setupdisc.product_key_keys). Windows 11 takes the setting without a key. Windows 10 22H2's Setup stops at
-    "Windows cannot read the <ProductKey> setting from the unattend answer file" both with that (28/11) and with no
-    setting at all (the live test of 01/12, VM 334); it takes an empty <Key> with the page always shown (measured the
-    same day): still no key, and the same page comes."""
-    if edition.strip().lower().startswith("windows 10"):
-        return "<ProductKey><Key></Key><WillShowUI>Always</WillShowUI></ProductKey>"
-    return "<ProductKey><WillShowUI>OnError</WillShowUI></ProductKey>"
+# The answer file's <ProductKey>, never with a key — the user's choice (24/10: "Όχι κλειδί", not even Microsoft's
+# generic one): Setup then shows its product key page, and the app answers it with "I don't have a product key"
+# (setupdisc.product_key_keys). Windows 11 takes the setting without a key.
+PRODUCT_KEY = "<ProductKey><WillShowUI>OnError</WillShowUI></ProductKey>"
 
 
 def answer_file(*, user: str, password: str, computer: str, edition: str, uefi: bool, language: str = DEFAULT_LANGUAGE,
@@ -204,14 +195,13 @@ def answer_file(*, user: str, password: str, computer: str, edition: str, uefi: 
         pe += _component("Microsoft-Windows-PnpCustomizationsWinPE",
                          f"      <DriverPaths>\n{paths}      </DriverPaths>\n")
     disks, windows_part = _disks(uefi)
-    key = product_key(edition)
     pe += _component("Microsoft-Windows-Setup", disks +
                      "      <ImageInstall>\n        <OSImage>\n          <InstallFrom>\n"
                      '            <MetaData wcm:action="add"><Key>/IMAGE/NAME</Key>'
                      f"<Value>{escape(edition)}</Value></MetaData>\n          </InstallFrom>\n"
                      f"          <InstallTo><DiskID>0</DiskID><PartitionID>{windows_part}</PartitionID></InstallTo>\n"
                      "        </OSImage>\n      </ImageInstall>\n"
-                     "      <UserData>\n" + (f"        {key}\n" if key else "") +
+                     f"      <UserData>\n        {PRODUCT_KEY}\n"
                      "        <AcceptEula>true</AcceptEula>\n      </UserData>\n")
     specialize = _component("Microsoft-Windows-Shell-Setup", f"      <ComputerName>{escape(computer)}</ComputerName>\n")
     secret = f"<Value>{hidden(password, 'Password')}</Value><PlainText>false</PlainText>"
