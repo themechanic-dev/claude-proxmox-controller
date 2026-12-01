@@ -2457,46 +2457,104 @@ class VmDialogTest(UiCase):
     def test_windows_10_does_not_install_itself(self):
         """Windows 10 is not offered (Microsoft ended it in October 2025; the user, 01/12): no profile, no edition; its
         ISO — which sorts before Windows 11's (Win10_… before Win11_…, as on the user's host) — is not picked by
-        itself, and Create refuses it to install itself, saying so; by hand it is still a VM like any other."""
+        itself, and the hint and Create refuse it to install itself, saying so; one the user chose stays chosen (second
+        eye #25, #26), and by hand it is still a VM like any other."""
+        w10, w11 = "local:iso/Win10_22H2_English_x64v1.iso", "local:iso/Win11_25H2_English_x64.iso"
         self.client()
-        self.cluster().isos += ["local:iso/Win10_22H2_English_x64v1.iso", "local:iso/Win11_25H2_English_x64.iso"]
+        self.cluster().isos += [w10, w11]
         dlg = self.dialog()
+
+        def pick(volid):  # as the user does: the arrow keys on the list (a click on it says the same: “activated”)
+            target = dlg.iso.findData(volid)
+            for _ in range(dlg.iso.count()):
+                if dlg.iso.currentIndex() == target:
+                    break
+                QTest.keyClick(dlg.iso, Qt.Key.Key_Down if dlg.iso.currentIndex() < target else Qt.Key.Key_Up)
+            self.assertEqual(dlg.iso.currentData(), volid)
+
+        def reload():
+            dlg.load()
+            self.assertTrue(wait_until(lambda: dlg.isEnabled()))
+
+        refused = vm_dialog.NO_WINDOWS_10 + " — or untick Installs itself and install it by hand."
+        self.assertEqual(vm_dialog.WINDOWS_10_BY_HAND, refused)
         self.assertEqual(dlg.profile.findData("win10"), -1)
         editions = [dlg.edition.itemText(i) for i in range(dlg.edition.count())]
         self.assertFalse([e for e in editions if "10" in e])
+        self.assertEqual(dlg.profile.currentData(), "linux")
+        pick(w10)  # chosen while the OS is still Linux, then Windows 11 picked (#26): it stays, and the hint says why
         dlg.profile.setCurrentIndex(dlg.profile.findData("win11"))
-        self.assertEqual(dlg.iso.currentData(), "local:iso/Win11_25H2_English_x64.iso")  # not Win10, listed first
-        dlg.iso.setCurrentIndex(dlg.iso.findData("local:iso/Win10_22H2_English_x64v1.iso"))
-        dlg.name.setText("win-10")
-        dlg.user.setText("user")
+        self.assertEqual(dlg.iso.currentData(), w10)
         self.assertTrue(dlg.unattended.isChecked())
+        self.assertEqual(dlg.hint.text(), refused)
+        dlg.name.setText("win-10")
+        dlg.create()  # (before its user and password: no use filling them in for it)
+        self.assertEqual(self.errors[-1][1], refused)
+        dlg.user.setText("user")
         dlg.create()
-        self.assertEqual(self.errors[-1][1],
-                         vm_dialog.NO_WINDOWS_10 + " — or untick Installs itself and install it by hand.")
+        self.assertEqual(self.errors[-1][1], refused)
         self.assertNotIn(103, self.cluster().guests)
-        dlg.iso.setCurrentIndex(dlg.iso.findData("local:iso/Win11_25H2_English_x64.iso"))
+        reload()  # a reload (a node change) keeps the user's choice: no Windows 11 installing itself, unasked
+        self.assertEqual((dlg.iso.currentData(), dlg.hint.text()), (w10, refused))
+        dlg.iso.setCurrentIndex(dlg.iso.findData(w10))  # the app's own placing, not the user's choice: it moves
+        dlg.iso_chosen = ""
+        reload()
+        self.assertEqual(dlg.iso.currentData(), w11)
+        self.assertIn("No keys, no setup questions", dlg.hint.text())
+        dlg.profile.setCurrentIndex(dlg.profile.findData("linux"))
+        dlg.iso.setCurrentIndex(dlg.iso.findData(w10))  # (Win10_… listed first: where the list starts)
+        dlg.profile.setCurrentIndex(dlg.profile.findData("win11"))
+        self.assertEqual(dlg.iso.currentData(), w11)  # not Win10, listed first
         dlg.edition.setCurrentText("Windows 10 Pro")  # (typed: the list has none)
-        self.assertIn("Windows 10 cannot install itself", dlg.check())
+        self.assertEqual((dlg.check(), dlg.hint.text()), (refused, refused))
         dlg.edition.setCurrentText("Windows 11 Pro")
-        dlg.iso.setCurrentIndex(dlg.iso.findData("local:iso/Win10_22H2_English_x64v1.iso"))
-        dlg.unattended.setChecked(False)  # by hand: a VM like any other — and it stays chosen (second eye #25)
-        dlg.load()
-        self.assertTrue(wait_until(lambda: dlg.isEnabled()))
-        self.assertEqual(dlg.iso.currentData(), "local:iso/Win10_22H2_English_x64v1.iso")  # a reload (a node change)
+        self.assertIn("No keys, no setup questions", dlg.hint.text())
+        pick(w10)
+        dlg.unattended.setChecked(False)  # by hand: a VM like any other — and it stays chosen
+        self.assertIn("Without the VirtIO drivers disc", dlg.hint.text())
+        dlg.iso_chosen = ""  # (by hand, even one the app placed stays)
+        reload()
+        self.assertEqual(dlg.iso.currentData(), w10)
         dlg.from_cloud.setChecked(True)
         dlg.from_iso.setChecked(True)
-        self.assertEqual(dlg.iso.currentData(), "local:iso/Win10_22H2_English_x64v1.iso")  # Cloud → ISO again
-        dlg.unattended.setChecked(True)  # to install itself: a reload moves to Windows 11 (and Create refuses 10)
-        dlg.load()
-        self.assertTrue(wait_until(lambda: dlg.isEnabled()))
-        self.assertEqual(dlg.iso.currentData(), "local:iso/Win11_25H2_English_x64.iso")
-        dlg.iso.setCurrentIndex(dlg.iso.findData("local:iso/Win10_22H2_English_x64v1.iso"))
-        dlg.unattended.setChecked(False)
+        self.assertEqual(dlg.iso.currentData(), w10)  # Cloud → ISO again
         dlg.create()
         self.assertTrue(wait_until(lambda: dlg.result() == dlg.DialogCode.Accepted))
-        self.assertEqual(self.cluster().guests[103]["cfg"]["ide2"],
-                         "local:iso/Win10_22H2_English_x64v1.iso,media=cdrom")
+        self.assertEqual(self.cluster().guests[103]["cfg"]["ide2"], w10 + ",media=cdrom")
         self.assertNotIn("ide3", self.cluster().guests[103]["cfg"])
+
+    def test_an_iso_uploaded_or_downloaded_is_the_users_choice(self):
+        """An ISO the user downloads or uploads is theirs, as one picked in the list: a Windows 10 one is not moved
+        off for Windows 11's when a reload comes (second eye #26)."""
+        w10, w11 = "local:iso/Win10_22H2_English_x64v1.iso", "local:iso/Win11_25H2_English_x64.iso"
+        self.client()
+        self.cluster().isos += [w11]
+        dlg = self.dialog()
+        dlg.profile.setCurrentIndex(dlg.profile.findData("win11"))
+        self.assertEqual(dlg.iso.currentData(), w11)
+        dlg.download_iso("https://example.com/Win10_22H2_English_x64v1.iso")
+        dlg.download_dialog.download()
+        self.assertTrue(wait_until(lambda: dlg.isEnabled() and dlg.iso.currentData() == w10))
+        self.assertEqual(dlg.iso_chosen, w10)
+        dlg.load()
+        self.assertTrue(wait_until(lambda: dlg.isEnabled()))
+        self.assertEqual(dlg.iso.currentData(), w10)
+        self.assertEqual(dlg.hint.text(), vm_dialog.WINDOWS_10_BY_HAND)
+        dlg.iso.setCurrentIndex(dlg.iso.findData(w11))  # picked in the list (as the user does)
+        dlg.iso.activated.emit(dlg.iso.currentIndex())
+        self.assertEqual(dlg.iso_chosen, w11)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "Win10_21H2_Greek_x64.iso")
+            with open(path, "wb") as fh:
+                fh.write(b"\0" * (1 << 20))
+            with mock.patch.object(vm_dialog.QFileDialog, "getOpenFileName", return_value=(path, "")):
+                dlg.upload_iso()
+                self.assertTrue(wait_until(lambda: dlg.isEnabled() and dlg.iso.currentData() ==
+                                           "local:iso/Win10_21H2_Greek_x64.iso"))
+        self.assertEqual(dlg.iso_chosen, "local:iso/Win10_21H2_Greek_x64.iso")
+        dlg.load()
+        self.assertTrue(wait_until(lambda: dlg.isEnabled()))
+        self.assertEqual(dlg.iso.currentData(), "local:iso/Win10_21H2_Greek_x64.iso")
 
     def test_ready_made_ubuntu(self):
         kept = []

@@ -27,6 +27,7 @@ URL = re.compile(r"^https?://\S+$")
 SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
 VIRTIO_URL = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
 DOWNLOAD_TIMEOUT_S = 4 * 3600
+WINDOWS_10_BY_HAND = NO_WINDOWS_10 + " — or untick Installs itself and install it by hand."
 
 class _Relay(QObject):
     """Carries upload progress from the worker thread to the window (object: sizes pass 2 GB)."""
@@ -197,6 +198,8 @@ class CreateVmDialog(_Busy, QDialog):
             self.profile.addItem(prof["label"], key)
         self.iso = QComboBox()
         self.iso.currentIndexChanged.connect(lambda *_: self.iso.setToolTip(self.iso.currentText()))
+        self.iso_chosen = ""  # the ISO the user picked, uploaded or downloaded: one the app does not move off
+        self.iso.activated.connect(lambda *_: setattr(self, "iso_chosen", self.iso.currentData() or ""))
         self.download_btn = button("Download…", tooltip="The host downloads an ISO image from a web address")
         self.download_btn.clicked.connect(self.download_iso)
         self.upload_btn = button("Upload…", tooltip="Send an ISO image from this computer to the host")
@@ -407,6 +410,7 @@ class CreateVmDialog(_Busy, QDialog):
         self.bridge.currentTextChanged.connect(lambda *_: self._static_changed())
         self.virtio.currentIndexChanged.connect(lambda *_: self._mode_changed())  # (the hint says what it lacks)
         self.unattended.toggled.connect(lambda *_: self._mode_changed())
+        self.edition.currentTextChanged.connect(lambda *_: self._mode_changed())  # (a typed Windows 10 edition)
         self.release.currentIndexChanged.connect(lambda *_: self._show_image())
         self.cloud_edition.currentIndexChanged.connect(lambda *_: self._cloud_edition_changed())
         self.from_iso.toggled.connect(lambda *_: self._source_changed())
@@ -531,12 +535,15 @@ class CreateVmDialog(_Busy, QDialog):
         """Windows: the ISO image moves to a Windows ISO on the host, where the one chosen is not one (the VirtIO disc
         was once picked by mistake there, in the user's test of 24/10 — the two lists sit one above the other) — not
         to a Windows 10 one, which sorts first (Win10_… before Win11_…) and cannot install itself. One chosen to be
-        installed by hand stays (second eye #25: a reload put Windows 11 in its place, unsaid)."""
+        installed by hand stays (second eye #25: a reload put Windows 11 in its place, unsaid), and so does one the user
+        chose (#26: chosen while the OS was still Linux, then Windows 11 picked): the hint and Create then say that
+        Windows 10 cannot install itself, rather than another ISO taking its place unsaid."""
         def fits(volid: str) -> bool:
             return looks_like_windows(volid) and not is_windows_10(volid)
 
         current = self.iso.currentData() or ""
-        if fits(current) or (looks_like_windows(current) and not self.unattended.isChecked()):
+        if fits(current) or (looks_like_windows(current) and (current == self.iso_chosen
+                                                               or not self.unattended.isChecked())):
             return
         found = next((n for n in range(self.iso.count()) if fits(self.iso.itemData(n) or "")), -1)
         if found >= 0:
@@ -582,6 +589,11 @@ class CreateVmDialog(_Busy, QDialog):
     def windows_setup(self) -> bool:
         """Windows from an ISO that installs itself."""
         return self.from_iso.isChecked() and self.profile.currentData() in WINDOWS and self.unattended.isChecked()
+
+    def windows_10_setup(self) -> bool:
+        """Windows 10 (its ISO or a typed edition) asked to install itself, which it no longer does here."""
+        return self.windows_setup() and (is_windows_10(self.iso.currentData() or "")
+                                         or is_windows_10(self.edition.currentText()))
 
     def linux_iso(self) -> bool:
         """An Ubuntu Server ISO for a Linux VM: one that can install itself (core/autoinstall.py)."""
@@ -658,6 +670,8 @@ class CreateVmDialog(_Busy, QDialog):
         elif cloud:
             self.hint.setText("On the first start it installs the updates and the guest agent by itself (2–5 "
                               "minutes; it restarts once if an update needs it). The app then deletes its setup disc.")
+        elif self.windows_10_setup():
+            self.hint.setText(WINDOWS_10_BY_HAND)
         elif setup:
             self.hint.setText("Windows 11 gets UEFI with Secure Boot and a TPM 2.0. No keys, no setup questions: the "
                               "app presses Enter at “Press any key to boot from CD” and deletes the answer disc (it "
@@ -722,6 +736,8 @@ class CreateVmDialog(_Busy, QDialog):
 
     def _after_download(self, dlg: DownloadIsoDialog, result: int) -> None:
         if result == QDialog.DialogCode.Accepted and dlg.volid:
+            if "virtio" not in dlg.volid.lower():
+                self.iso_chosen = dlg.volid
             self.load(select_iso=dlg.volid if "virtio" not in dlg.volid.lower() else "")
 
     def get_virtio(self) -> None:
@@ -826,6 +842,7 @@ class CreateVmDialog(_Busy, QDialog):
                     error(self, "Upload", str(err))
                 self.idle()
                 return
+            self.iso_chosen = volid
             self.load(select_iso=volid)
 
         self.busy(f"Uploading {name} ({gib(size)})…")
@@ -846,6 +863,8 @@ class CreateVmDialog(_Busy, QDialog):
         if self.from_iso.isChecked() and self.profile.currentData() in WINDOWS and is_virtio_disc(self.iso.currentData() or ""):
             return VIRTIO_AS_SYSTEM
         password, again = self.password.text(), self.password2.text()
+        if self.windows_10_setup():  # (before its user and password: no use filling them in for it)
+            return WINDOWS_10_BY_HAND
         if self.windows_setup():
             problem = winsetup.check_user(self.user.text(), password, self.rdp.isChecked(),
                                           self.edition.currentText().strip())
@@ -853,8 +872,6 @@ class CreateVmDialog(_Busy, QDialog):
                 return problem
             if not self.edition.currentText().strip():
                 return "Choose the Windows edition (as its installer lists it)."
-            if is_windows_10(self.iso.currentData() or "") or is_windows_10(self.edition.currentText()):
-                return NO_WINDOWS_10 + " — or untick Installs itself and install it by hand."
             lang = self.language.currentText().strip()
             if lang not in winsetup.LANGUAGES and not re.fullmatch(r"[a-z]{2,3}-[A-Z]{2}", lang):
                 return "The language: a code such as en-US or el-GR."
