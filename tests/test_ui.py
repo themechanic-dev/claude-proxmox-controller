@@ -526,7 +526,7 @@ class HostViewTest(UiCase):
         self.addCleanup(view.close)
         scroll = view.findChild(QScrollArea)
         margins = scroll.widget().layout().contentsMargins()
-        rows = []
+        rows, gaps_seen = [], 0
         for width in (1700, 1060, 957, 860, 760, 700, 1700):
             view.resize(width, 760)
             QTest.qWait(40)
@@ -541,6 +541,14 @@ class HostViewTest(UiCase):
             self.assertEqual(corner_box.right(), right - margins.right() - 1, width)  # ☰ at the right end...
             self.assertGreaterEqual(corner_box.top(), title_box.top(), width)  # ...of the title's row
             self.assertLessEqual(corner_box.bottom(), title_box.bottom(), width)
+            pill_box = QRect(view.pill.mapTo(view, QPoint(0, 0)), view.pill.size())
+            self.assertEqual(pill_box.height(), view.pill.sizeHint().height(), width)  # the pill its own height...
+            self.assertLessEqual(abs(pill_box.center().y() - title_box.center().y()), 1, width)  # ...centred
+            hide = QRect(view.hide_stopped.mapTo(view, QPoint(0, 0)), view.hide_stopped.size())
+            jobs = QRect(view.jobs_btn.mapTo(view, QPoint(0, 0)), view.jobs_btn.size())
+            if abs(hide.center().y() - jobs.center().y()) <= 2:  # side by side: the row's 10 and 6 more
+                self.assertEqual(jobs.left(), hide.right() + 1 + 10 + 6, width)
+                gaps_seen += 1
             for row, after, gap in ((view.head, view.caption, 8), (view.guests_head, view.act["start"], 10)):
                 shown = [row.itemAt(i).widget() for i in range(row.count()) if row.itemAt(i).widget().isVisible()]
                 boxes = [QRect(w.mapTo(view, QPoint(0, 0)), w.size()) for w in shown]
@@ -561,6 +569,7 @@ class HostViewTest(UiCase):
         self.assertGreater(rows[5][0], 1)  # (700: the buttons below it)
         self.assertGreater(rows[5][1], 1)
         self.assertEqual(rows[-1], (1, 1))  # and back beside it when it is wide again
+        self.assertGreaterEqual(gaps_seen, 2)  # (1700 at least)
         self.assertEqual(view.title.text(), view.title.full)  # below it, the title had the room for all of it
 
     def test_long_texts_do_not_widen_the_page(self):
@@ -1408,6 +1417,7 @@ class HeadRowTest(UiCase):
 
     def test_as_a_row_of_qhboxlayout_wherever_that_fitted(self):
         for name in self.ROWS:
+            spacing = self.ROWS[name][0]
             _, box, old = self.build(name, head=False)
             _, head, new = self.build(name, head=True)
             self.assertEqual(head.sizeHint(), box.sizeHint(), name)
@@ -1421,6 +1431,17 @@ class HeadRowTest(UiCase):
                 self.assertEqual(head.rows(), 1, (name, width))
             # narrower: the buttons below the lead (and the ☰ button), from the left, as many rows as they need
             self.assertLess(head.minimumSize().width(), one_row, name)
+            top = [new[0].minimumSizeHint().width(), new[1].sizeHint().width()]
+            top += [new[-1].sizeHint().width()] if name == "host" else []  # (the ☰ button)
+            self.assertEqual(head.minimumSize().width(),  # its narrowest: the lead row, or the widest button
+                             max(sum(top) + spacing * (len(top) - 1), max(w.sizeHint().width() for w in new[2:])),
+                             name)
+            if name == "guests":  # a row that begins with the button after the wider gap begins at 0 all the same
+                hide, jobs = new[2], new[3]
+                width = hide.sizeHint().width() + spacing + 6 + jobs.sizeHint().width() - 1
+                head.setGeometry(QRect(0, 0, width, head.heightForWidth(width)))
+                self.assertEqual((hide.geometry().left(), jobs.geometry().left()), (0, 0))
+                self.assertGreater(jobs.geometry().top(), hide.geometry().bottom())
             for width in (one_row - 1, one_row - 200, head.minimumSize().width()):
                 head.setGeometry(QRect(0, 0, width, head.heightForWidth(width)))
                 boxes = [w.geometry() for w in new]
@@ -1431,8 +1452,19 @@ class HeadRowTest(UiCase):
                     for other in boxes[i + 1:]:
                         self.assertFalse(b.intersects(other), (name, width, b, other))
                 buttons = [b for i, (w, b) in enumerate(zip(new, boxes)) if i >= 2 and w.text() != "☰"]
-                self.assertTrue(all(b.top() > lead_bottom for b in buttons), (name, width))
-                self.assertEqual(min(b.left() for b in buttons), 0, (name, width))  # from the left
+                lines: list[list[QRect]] = []  # the rows of buttons: one middle (each is centred in its row)
+                for b in sorted(buttons, key=lambda b: b.center().y()):
+                    if lines and abs(lines[-1][0].center().y() - b.center().y()) <= 2:
+                        lines[-1].append(b)
+                    else:
+                        lines.append([b])
+                self.assertEqual(head.rows(), 1 + len(lines), (name, width))
+                y = lead_bottom + 1
+                for line in lines:  # each row from the left, the row's gap below the one above it
+                    self.assertEqual(min(b.left() for b in line), 0, (name, width))
+                    self.assertEqual(min(b.top() for b in line), y + spacing, (name, width))
+                    y = max(b.bottom() for b in line) + 1
+                self.assertEqual(head.heightForWidth(width), y, (name, width))  # as tall as what it placed
                 self.assertEqual(new[0].geometry().left(), 0)
                 if name == "host":
                     self.assertEqual(new[-1].geometry().right(), width - 1, width)  # ☰ stays at the right end
