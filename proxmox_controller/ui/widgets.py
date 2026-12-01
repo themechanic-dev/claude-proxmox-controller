@@ -570,25 +570,14 @@ class ScrollBody(QScrollArea):
         body.setLayout(content)
         self.setWidget(body)
         self.width_for = 0  # the width fit_to_width sizes what it holds for
-        self._catch_wheels()
+        self._last_focus = None  # the window's last field with the focus, in the form or not
+        self._watch_fields()
         self.verticalScrollBar().rangeChanged.connect(self._bar)
         QApplication.instance().focusChanged.connect(self._focused)
 
-    def _focused(self, old, new) -> None:
-        """A field of the form that takes the focus comes into sight — also from outside the form (Shift+Tab from
-        Create, Tab from the choices above it, the app's own setFocus, the focus Qt gives back after an error), which
-        Qt leaves where it is (the second eye, 01/12: a tick changed unseen; typing into a field out of sight). Not a
-        click: the form would move under the pointer and the click be lost (a tick half shown at the edge, 01/12); nor
-        the window coming back to the front with the focus where it was: the form stays where it was read."""
-        inner = self.widget()
-        if new is None or inner is None or new.window() is not self.window():
-            return
-        last, self._last_focus = getattr(self, "_last_focus", None), new  # (the window's last, in the form or not)
-        if not inner.isAncestorOf(new) or QApplication.mouseButtons() != Qt.MouseButton.NoButton:
-            return
-        if (old is None or old.window() is not new.window()) and (last is None or new is last):
-            return  # the window back at the front: the focus where it was, or where Qt puts it the first time
-        self.show_field(new, focused=True)
+    def _focused(self, _old, new) -> None:
+        if new is not None and self.widget() is not None and new.window() is self.window():
+            self._last_focus = new  # (after its FocusIn: there, still the one before)
 
     def show_field(self, field: QWidget, focused: bool = False) -> None:
         """Brings a field into sight once the layout has placed it (a row shown just now is not placed yet: the
@@ -607,26 +596,44 @@ class ScrollBody(QScrollArea):
                 pass
         QTimer.singleShot(0, self, show)
 
-    def _catch_wheels(self) -> None:
-        for field in self.widget().findChildren(QAbstractSpinBox) + self.widget().findChildren(QComboBox):
-            if field.focusPolicy() == Qt.FocusPolicy.WheelFocus:
+    def _watch_fields(self) -> None:
+        for field in self.widget().findChildren(QWidget):
+            if field.focusPolicy() == Qt.FocusPolicy.NoFocus:
+                continue
+            if isinstance(field, (QAbstractSpinBox, QComboBox)) and field.focusPolicy() == Qt.FocusPolicy.WheelFocus:
                 field.setFocusPolicy(Qt.FocusPolicy.StrongFocus)  # (a turn of the wheel does not pick it)
             field.installEventFilter(self)
 
+    # Why a field takes the focus decides whether the form moves to it (the second eye, 01/12, rounds 10–14):
+    # from the keyboard or the app's own code it comes into sight, wherever it was — Qt itself does so only for Tab
+    # inside the form; a click never moves the form under the pointer (a tick half shown at the edge lost its click);
+    # a popup closing leaves it; and the window coming back to the front moves it only if the focus is now on another
+    # field than the one it had there (Qt gives it to the first field after a refused Save) — not to where Qt puts it
+    # in a window that had none yet, nor back to where it was.
+    MOVE_FOR = (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason, Qt.FocusReason.ShortcutFocusReason,
+                Qt.FocusReason.OtherFocusReason)
+
     def eventFilter(self, obj, event) -> bool:
         """The wheel over a field not being edited scrolls the form, not the field's value — while the form scrolls
-        (the second eye, 01/12: Memory 2048→1536 and the operating system Linux→Windows 11 on the way down)."""
-        if (event.type() == QEvent.Type.Wheel and isinstance(obj, (QAbstractSpinBox, QComboBox))
+        (the second eye, 01/12: Memory 2048→1536 and the operating system Linux→Windows 11 on the way down). And a
+        field taking the focus comes into sight, or not, by why it takes it (above)."""
+        kind = event.type()
+        if (kind == QEvent.Type.Wheel and isinstance(obj, (QAbstractSpinBox, QComboBox))
                 and not obj.hasFocus() and self.verticalScrollBar().maximum() > 0):
             QApplication.sendEvent(self.verticalScrollBar(), event)
             return True
+        if kind == QEvent.Type.FocusIn and isinstance(obj, QWidget):
+            reason = event.reason()
+            if reason in self.MOVE_FOR or (reason == Qt.FocusReason.ActiveWindowFocusReason
+                                           and self._last_focus is not None and self._last_focus is not obj):
+                self.show_field(obj, focused=True)
         return super().eventFilter(obj, event)
 
     def _bar(self, _low: int, high: int) -> None:
         """What it holds grew after the window was sized (an answer that came later, measured 01/12: 3 px): the
         window grows with it as far as its screen lets it — a scroll bar only where the screen is too short."""
         if high > 0:
-            self._catch_wheels()  # (fields that came later)
+            self._watch_fields()  # (fields that came later)
         win = self.window()
         if high > 0 and win is not self and win.isVisible() and win.height() <= screen_room(win):
             QTimer.singleShot(0, self, self._grow)
