@@ -382,7 +382,7 @@ def _watch_first_question(ctx: Context, node: str, vmid: int, kind: str, disc: d
     """The app watches the VM that has just started for its installer's question, in the background (it comes a
     minute or minutes later), with the user's token — part of the approved request (the user's exceptions, 24/10 and
     25/10). Returns what Claude is told."""
-    pve, booted = ctx.admin or ctx.pve, ctx.booted
+    pve, booted, disc = ctx.admin or ctx.pve, ctx.booted, dict(disc) if disc else None  # (its own copy)
 
     def watch():
         try:

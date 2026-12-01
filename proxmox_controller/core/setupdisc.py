@@ -124,9 +124,19 @@ def retire_older(entries, new: dict) -> None:
             e["booted"] = True
 
 
+class NotHeld(PveError):
+    """The VM no longer holds the setup disc (or is gone): nothing is sent to it."""
+
+
+def _gone(e: PveError) -> bool:
+    return e.status == 404 or "does not exist" in str(e)
+
+
 class OnlyIfHeld:
     """A client for a watch on a VM that installs itself: its console opens only while the VM still holds the disc —
-    a watch lasts minutes, and the number may be given to another VM meanwhile (second eye, 01/12)."""
+    a watch lasts minutes, and the number may be given to another VM meanwhile (second eye, 01/12). Not held, or the
+    VM gone: NotHeld, which ends the watch. Its config not read this time (the host slow to answer): OSError, which
+    screen.answer_prompt takes as a console to open again a second later."""
 
     def __init__(self, pve, node: str, vmid: int, disc: dict):
         self.pve, self.node, self.vmid, self.disc = pve, node, int(vmid), disc
@@ -135,8 +145,14 @@ class OnlyIfHeld:
         return holds_disc(self.pve.guest_config(self.node, "qemu", self.vmid), self.disc)
 
     def open_vnc(self, *args, **kwargs):
-        if not self.holds():
-            raise PveError(f"VM {self.vmid} no longer holds its setup disc: nothing is sent to it.")
+        try:
+            held = self.holds()
+        except PveError as e:
+            if _gone(e):
+                raise NotHeld(f"VM {self.vmid} is gone: nothing is sent to it.") from e
+            raise OSError(f"VM {self.vmid}'s config could not be read ({e})") from e
+        if not held:
+            raise NotHeld(f"VM {self.vmid} no longer holds its setup disc: nothing is sent to it.")
         return self.pve.open_vnc(*args, **kwargs)
 
     def __getattr__(self, name):
@@ -169,11 +185,15 @@ def answer_first_question(pve: Pve, node: str, vmid: int, kind: str, poll: float
         if time.monotonic() > end:
             return None
         time.sleep(poll)
-    try:
-        if disc is not None and not pve.holds():
-            return False
-    except PveError:
-        return False
+    while disc is not None:  # (its config read again while the host does not answer — not given up at once)
+        try:
+            if not pve.holds():
+                return False
+            break
+        except PveError as e:
+            if _gone(e) or time.monotonic() > end:
+                return False
+            time.sleep(poll)
     if kind == "windows":
         return bool(answer_boot_prompt(pve, node, vmid))
     return bool(autoinstall.answer_question(pve, node, vmid))

@@ -1150,7 +1150,9 @@ class HostView(QWidget):
             self.notify(dlg.done_text)
             self.details_at = 0.0
         if dlg.boot_keys:  # the installer's question at the start: answered here, not in the window
-            self._watch_first_question(*dlg.boot_keys, "ubuntu" if dlg.boot_kind == "ubuntu" else "windows")
+            disc = getattr(dlg, "made_disc", None)
+            self._watch_first_question(*dlg.boot_keys, "ubuntu" if dlg.boot_kind == "ubuntu" else "windows",
+                                       disc=dict(disc) if disc else None)
         self.refresh()
 
     def _watch_first_question(self, node: str, vmid: int, kind: str, disc: dict | None = None,
@@ -1170,6 +1172,9 @@ class HostView(QWidget):
                     "the installer's “Continue with autoinstall?”")
 
         def done(answered, err):
+            if isinstance(err, setupdisc.NotHeld):
+                self.notify(f"VM {vmid} no longer holds the setup disc it was made with: nothing was sent to it")
+                return
             if answered and err is None:
                 self.notify(f"VM {vmid}: Enter pressed at the installer's question — Windows Setup runs by itself now"
                             if windows else f"VM {vmid}: yes typed at the installer's question — Ubuntu installs "

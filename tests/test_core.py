@@ -1888,9 +1888,28 @@ class ConnectorToolsTest(unittest.TestCase):
         self.assertEqual((old["booted"], kept[0]["booted"]), (False, True))
         # a watch whose VM no longer holds the disc sends nothing: its console does not open
         guard = setupdisc.OnlyIfHeld(self.pve, "pve", vmid, old)
-        with self.assertRaises(PveError):
+        with self.assertRaises(setupdisc.NotHeld):
             guard.open_vnc("pve", "qemu", vmid)
         self.assertTrue(setupdisc.OnlyIfHeld(self.pve, "pve", vmid, kept[0]).holds())
+        # bulk_power the same: the held disc answered, the other entry left alone
+        self.run_tool("guest_power", host="demo-pve", vmid=vmid, action="stop", reason="r")
+        kept[0]["booted"] = False
+        bulk = connector_tools.TOOLS["bulk_power"]
+        args = connector_tools.check(bulk, dict(host="demo-pve", vmids=[vmid], action="start", reason="r"))
+        with mock.patch.object(setupdisc, "answer_boot_prompt", lambda pve, node, v: watched.append(v)):
+            out = bulk.run(self.first_start_ctx(discs), args)
+            for t in [t for t in threading.enumerate() if t.name.startswith("boot-prompt-")]:
+                t.join(5)
+        self.assertEqual(watched, [vmid, vmid])
+        self.assertIn(str(vmid), out[0]["installer_questions"])
+        self.assertEqual((old["booted"], kept[0]["booted"]), (False, True))
+        # and when the VM's config cannot be read, nothing is sent (the host's page looks again later)
+        kept[0]["booted"] = False
+        self.run_tool("guest_power", host="demo-pve", vmid=vmid, action="stop", reason="r")
+        with mock.patch.object(DemoPve, "guest_config", side_effect=PveError("timed out")):
+            out = tool.run(self.first_start_ctx(discs), start)
+        self.assertNotIn("installer_question", out)
+        self.assertFalse(kept[0]["booted"])
 
     def test_a_first_start_that_fails_in_proxmox_stays_the_first(self):
         """Second eye, 01/12: the mark was taken back only when Proxmox refused the start at once; a start whose task
@@ -4646,6 +4665,56 @@ class SetupDiscTest(unittest.TestCase):
         self.assertEqual((a["booted"], b["booted"]), (False, True))
         setupdisc.retire_older(discs, b)  # b remembered last: a is a deleted VM's
         self.assertEqual((a["booted"], other["booted"]), (True, False))
+
+    def test_a_watch_sends_nothing_to_a_vm_without_its_disc(self):
+        """Second eye #4, 01/12: the watch ends when the VM does not hold its disc (or is gone) — end to end, through
+        answer_boot_prompt — and a config the host did not read in time is read again, not given up."""
+        disc = setupdisc.entry("h", "pve", 190, "local:iso/pvc-setup-190-aaaaaa.iso", "ide3", True, kind="windows",
+                               booted=False)
+        held = {"ide3": "local:iso/pvc-setup-190-aaaaaa.iso,media=cdrom"}
+
+        class Host:
+            def __init__(self, configs):
+                self.configs, self.opened = list(configs), 0
+
+            def guest_status(self, node, kind, vmid):
+                return "running"
+
+            def guest_config(self, node, kind, vmid):
+                c = self.configs.pop(0) if len(self.configs) > 1 else self.configs[0]
+                if isinstance(c, Exception):
+                    raise c
+                return c
+
+            def open_vnc(self, *a):
+                self.opened += 1
+                raise OSError("no console in this test")
+
+        slow = PveError("got timeout", status=500)
+        gone = PveError("Configuration file 'nodes/pve/qemu-server/190.conf' does not exist", status=500)
+        # the guard alone: not held / gone end the watch, a slow host is a console to open again
+        for configs, err in (([{"ide3": "none,media=cdrom"}], setupdisc.NotHeld), ([gone], setupdisc.NotHeld),
+                             ([slow], OSError)):
+            host = Host(configs)
+            with self.assertRaises(err):
+                setupdisc.OnlyIfHeld(host, "pve", 190, disc).open_vnc("pve", "qemu", 190)
+            self.assertEqual(host.opened, 0)
+        # end to end: answer_boot_prompt with a VM that does not hold the disc stops at once, nothing opened
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        host = Host([{"ide3": "none,media=cdrom"}])
+        with mock.patch.object(store, "data_dir", lambda: tmp), self.assertRaises(setupdisc.NotHeld):
+            setupdisc.answer_boot_prompt(setupdisc.OnlyIfHeld(host, "pve", 190, disc), "pve", 190, timeout=5)
+        self.assertEqual(host.opened, 0)
+        # answer_first_question: not held → False, nothing asked of the screen; a slow config read once → read again
+        seen = []
+        with mock.patch.object(setupdisc, "answer_boot_prompt", lambda p, node, vmid: seen.append(p) or True):
+            self.assertFalse(setupdisc.answer_first_question(Host([{"ide3": "none,media=cdrom"}]), "pve", 190,
+                                                             "windows", poll=0, disc=disc))
+            self.assertEqual(seen, [])
+            self.assertTrue(setupdisc.answer_first_question(Host([slow, held]), "pve", 190, "windows", poll=0,
+                                                            disc=disc))
+        self.assertIsInstance(seen[0], setupdisc.OnlyIfHeld)
 
     def test_first_question_waits_for_the_vm_to_run(self):
         states = iter(["stopped", "stopped", "running"])  # (a Bulk Start: its turn comes a little later)

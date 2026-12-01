@@ -1730,7 +1730,14 @@ class SetupDiscViewTest(UiCase):
             # (the discs are tidied in the same step, just before: once that ran, the watching was decided)
             self.assertTrue(wait_until(lambda: view.discs_at and not view.discs_inflight))
 
-        with mock.patch.object(setupdisc, "answer_boot_prompt", lambda p, node, vmid: watched.append(vmid) or True), \
+        clients = []
+
+        def answer(client, node, vmid):
+            clients.append(client)
+            watched.append(vmid)
+            return True
+
+        with mock.patch.object(setupdisc, "answer_boot_prompt", answer), \
                 mock.patch.object(DemoPve, "guest_config", config):
             view = self.loaded_view(prefs=prefs)
             refreshed(view)
@@ -1750,6 +1757,7 @@ class SetupDiscViewTest(UiCase):
             self.assertTrue(wait_until(lambda: any("VM 165: Enter pressed" in n for n in self.notes)))
             self.assertTrue(wait_until(lambda: not view.first_checks and not view.inflight))
         self.assertEqual(sorted(watched), [161, 164, 165])
+        self.assertTrue(all(isinstance(c, setupdisc.OnlyIfHeld) and c.vmid == v for c, v in zip(clients, watched)))
         self.assertEqual([d["booted"] for d in discs], [True] * 6)
         self.assertFalse([n for n in self.notes if "VM 163" in n])  # not its disc: no key, no word
         self.assertTrue(self.saved_prefs)
