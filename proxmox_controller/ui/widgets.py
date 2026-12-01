@@ -538,9 +538,14 @@ def keep_on_screen(window: QWidget, height: int | None = None) -> None:
         window.move(frame.left(), max(avail.y(), frame.top() - over))  # (a window's position is its frame's)
 
 
+FRAME_SIDES = 16  # a window's borders left and right
+
+
 def resize_on_screen(window: QWidget, width: int, height: int) -> None:
-    """resize(), but never taller than the screen the window opens on (one the user may make smaller)."""
-    window.resize(width, min(height, screen_room(window)))
+    """resize(), but never taller or wider than the screen the window opens on (one the user may make smaller)."""
+    screen = screen_of(window)
+    wide = screen.availableGeometry().width() - FRAME_SIDES if screen is not None else width
+    window.resize(max(min(width, wide), window.minimumSizeHint().width()), min(height, screen_room(window)))
 
 
 class ScrollBody(QScrollArea):
@@ -567,6 +572,13 @@ class ScrollBody(QScrollArea):
         self.width_for = 0  # the width fit_to_width sizes what it holds for
         self._catch_wheels()
         self.verticalScrollBar().rangeChanged.connect(self._bar)
+        QApplication.instance().focusChanged.connect(self._focused)
+
+    def _focused(self, _old, new) -> None:
+        """A field that takes the focus comes into sight — also from outside the form (Shift+Tab from Create, Tab
+        from the choices above it), which Qt leaves where it is (the second eye, 01/12: a tick changed unseen)."""
+        if new is not None and self.widget() is not None and self.widget().isAncestorOf(new):
+            self.ensureWidgetVisible(new)
 
     def _catch_wheels(self) -> None:
         for field in self.widget().findChildren(QAbstractSpinBox) + self.widget().findChildren(QComboBox):
@@ -589,7 +601,7 @@ class ScrollBody(QScrollArea):
         if high > 0:
             self._catch_wheels()  # (fields that came later)
         win = self.window()
-        if high > 0 and win is not self and win.isVisible() and win.height() < screen_room(win):
+        if high > 0 and win is not self and win.isVisible() and win.height() <= screen_room(win):
             QTimer.singleShot(0, self, self._grow)
 
     def _grow(self) -> None:
@@ -641,6 +653,10 @@ def fit_to_width(dialog: QWidget, width: int) -> None:
     if scrolls:  # the body scrolls: wider by its scroll bar, so no field is narrower than elsewhere
         h = screen_room(dialog)
         bar_room = max(body.verticalScrollBar().sizeHint().width() for body in bodies)
+    for body in bodies:
+        content = body._content()
+        if not content.hasHeightForWidth():  # (a scroll area squeezes such a form to its minimum: 37 → 34 px fields)
+            body.widget().setMinimumHeight(content.totalSizeHint().height())
     for body in bodies:  # a scroll bar only where it scrolls: one left from a moment when the window was shorter
         # took the width the body was measured for, and kept itself (the second eye, 01/12: 17 px of a note hidden)
         body.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded if scrolls

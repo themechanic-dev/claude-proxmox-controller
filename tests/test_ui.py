@@ -171,7 +171,8 @@ class UiCase(unittest.TestCase):
         body = dlg.findChild(widgets.ScrollBody)
         self.assertGreater(body.verticalScrollBar().maximum(), 0)  # it scrolls …
         inner = body.widget()
-        self.assertGreaterEqual(inner.height(), inner.layout().totalHeightForWidth(inner.width()))  # … not squeezed
+        # … not squeezed — a form without height-for-width neither (01/12: New Container's fields 37 → 34 px)
+        self.assertGreaterEqual(inner.height(), body.needed(inner.width()))
         self.assertLessEqual(inner.width(), body.viewport().width())  # … nothing cut off at the right
         self.assertGreaterEqual(body.viewport().width(), body.width_for)  # … nor narrower: wider by its scroll bar
         self.assertEqual(body.focusPolicy(), Qt.FocusPolicy.NoFocus)  # (the fields take the focus, as before)
@@ -1250,6 +1251,8 @@ class GuestDialogsTest(UiCase):
                 dlg.show()
                 self.assertTrue(wait_until(dlg.isEnabled))
                 self.assert_fits_a_short_screen(dlg, 500)
+            dlg.onboot.setChecked(True)  # (New Container: the start-up rows too)
+            self.assert_fits_a_short_screen(dlg, 500)
 
     def test_edit_container(self):
         dlg = guest_dialogs.EditGuestDialog(None, self.client, self.runner, self.guest(102))
@@ -2269,6 +2272,51 @@ class VmDialogTest(UiCase):
             self.assertLessEqual(box.mapToGlobal(QPoint(0, box.height())).y(), avail.y() + avail.height())
         self.assertLessEqual(dlg.frameGeometry().bottom(), avail.y() + avail.height() - 1)
         self.assertGreaterEqual(dlg.frameGeometry().top(), avail.y())
+
+    def test_a_field_that_takes_the_focus_comes_into_sight(self):
+        """Shift+Tab from Create lands on the last tick of the form, Tab from the choices above it on the first
+        field: either comes into sight (the second eye, 01/12: a tick changed with Space, out of sight)."""
+        with mock.patch.object(widgets, "screen_room", lambda w: 450):
+            dlg = self.dialog()
+            self.addCleanup(dlg.close)
+            dlg.show()
+            QApplication.processEvents()
+            body, inner = dlg.body, dlg.body.widget()
+
+            def in_sight(w):
+                top = w.mapTo(inner, QPoint(0, 0)).y() - body.verticalScrollBar().value()
+                return top >= 0 and top + w.height() <= body.viewport().height()
+
+            body.verticalScrollBar().setValue(0)
+            self.assertFalse(in_sight(dlg.start))
+            dlg.create_btn.setFocus()
+            QTest.keyClick(dlg.create_btn, Qt.Key.Key_Backtab)  # (Shift+Tab: back into the form)
+            QApplication.processEvents()
+            self.assertTrue(inner.isAncestorOf(QApplication.focusWidget()))
+            self.assertTrue(in_sight(QApplication.focusWidget()))
+            body.verticalScrollBar().setValue(body.verticalScrollBar().maximum())
+            dlg.vmid.setFocus()  # (as Tab from the choices above the form)
+            QApplication.processEvents()
+            self.assertTrue(in_sight(dlg.vmid))
+
+    def test_at_exactly_the_screens_height_what_comes_later_scrolls(self):
+        """A window exactly as tall as its screen allows, and then more comes into its form: a scroll bar shows (the
+        second eye, 01/12: 52 px hidden with none)."""
+        dlg = self.dialog()
+        self.addCleanup(dlg.close)
+        dlg.show()
+        with mock.patch.object(widgets, "screen_room", lambda w: 5000):
+            vm_dialog.fit_to_width(dlg, 600)
+            QApplication.processEvents()
+        room = dlg.height()  # (all it holds, measured: the screen exactly that tall)
+        with mock.patch.object(widgets, "screen_room", lambda w: room):
+            vm_dialog.fit_to_width(dlg, 600)
+            QApplication.processEvents()
+            self.assertEqual(dlg.height(), room)
+            self.assertFalse(dlg.body.verticalScrollBar().isVisible())
+            dlg.body.widget().layout().addWidget(QLabel("more\nand more\nand more"))
+            self.assertTrue(wait_until(lambda: dlg.body.verticalScrollBar().isVisible()))
+            self.assertEqual(dlg.height(), room)
 
     def test_the_wheel_scrolls_the_form_not_a_field(self):
         """While the form scrolls, the wheel over a field not being edited scrolls the form and leaves the field's
@@ -4816,7 +4864,9 @@ class MainWindowTest(UiCase):
         with mock.patch.object(store, "save_settings"), mock.patch.object(widgets, "screen_room", lambda w: 700):
             win = MainWindow([], DemoPve, demo=True)
             try:
-                self.assertEqual((win.width(), win.height()), (1060, 700))
+                # (and within its width: the test platform's screen is 800 wide — 1060 ran 40 px off a 1024 one)
+                wide = QApplication.primaryScreen().availableGeometry().width() - widgets.FRAME_SIDES
+                self.assertEqual((win.width(), win.height()), (min(1060, wide), 700))
             finally:
                 win.close()
 
