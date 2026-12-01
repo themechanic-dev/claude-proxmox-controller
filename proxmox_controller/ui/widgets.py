@@ -586,18 +586,23 @@ class ScrollBody(QScrollArea):
         last, self._last_focus = getattr(self, "_last_focus", None), new  # (the window's last, in the form or not)
         if not inner.isAncestorOf(new) or QApplication.mouseButtons() != Qt.MouseButton.NoButton:
             return
-        if (old is None or old.window() is not new.window()) and new is last:
-            return  # the window back at the front, the focus where it was
-        self.show_field(new)
+        if (old is None or old.window() is not new.window()) and (last is None or new is last):
+            return  # the window back at the front: the focus where it was, or where Qt puts it the first time
+        self.show_field(new, focused=True)
 
-    def show_field(self, field: QWidget) -> None:
+    def show_field(self, field: QWidget, focused: bool = False) -> None:
         """Brings a field into sight once the layout has placed it (a row shown just now is not placed yet: the
-        password field of Install Guest Agent stayed half hidden, 01/12)."""
+        password field of Install Guest Agent stayed half hidden, 01/12). focused: only if it still has the focus
+        then, and no mouse button is down (a click in between must not move the form under the pointer)."""
         def show() -> None:
             try:
                 inner = self.widget()
-                if inner is not None and inner.isAncestorOf(field) and field.isVisibleTo(inner):
-                    self.ensureWidgetVisible(field)
+                if inner is None or not inner.isAncestorOf(field) or not field.isVisibleTo(inner):
+                    return
+                if focused and (self.window().focusWidget() is not field
+                                or QApplication.mouseButtons() != Qt.MouseButton.NoButton):
+                    return
+                self.ensureWidgetVisible(field)
             except RuntimeError:  # (the field gone meanwhile)
                 pass
         QTimer.singleShot(0, self, show)

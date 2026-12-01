@@ -281,6 +281,7 @@ class AgentSetupDialog(QDialog):
             self._mark(step, DONE, "typed")
             if os_name == "windows":
                 self.yes_btn.show()
+                self.body.show_field(self.yes_btn)  # (the status line tells the user to press it: in sight)
                 self.status.setText("When the picture shows Windows asking “Do you want to allow this app to make "
                                     "changes?”, press “Press Yes on Windows' question”. The installation takes about "
                                     "a minute.")

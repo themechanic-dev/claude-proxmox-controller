@@ -1170,6 +1170,25 @@ class AgentSetupTest(UiCase):
                 self.assertGreaterEqual(top, 0, away)
                 self.assertLessEqual(top + dlg.password.height(), body.viewport().height(), away)
 
+    def test_press_yes_comes_into_sight_on_a_short_screen(self):
+        """Windows: the app shows "Press Yes on Windows' question" and its status line says to press it — on a short
+        screen it comes into sight (the second eye, 01/12: wholly below what showed)."""
+        g = self.cluster().guests[200]
+        g.update(status="running", agent=1, agent_down=True)
+        g.setdefault("extra", {}).update(ostype="win11", ide2="local:iso/ubuntu-24.04.1-live-server-amd64.iso,media=cdrom")
+        with mock.patch.object(widgets, "screen_room", lambda w: 500):
+            dlg = agent_setup.AgentSetupDialog(None, self.client, self.runner, self.guest(200))
+            self.addCleanup(dlg.close)
+            dlg.show()
+            self.assertTrue(wait_until(lambda: dlg.install_btn.isEnabled()))
+            dlg.install_btn.click()
+            self.assertTrue(wait_until(lambda: dlg.yes_btn.isVisibleTo(dlg), 15))
+            QTest.qWait(50)
+            body, inner = dlg.body, dlg.body.widget()
+            top = dlg.yes_btn.mapTo(inner, QPoint(0, 0)).y() - body.verticalScrollBar().value()
+            self.assertGreaterEqual(top, 0)
+            self.assertLessEqual(top + dlg.yes_btn.height(), body.viewport().height())
+
     def test_windows_puts_the_drivers_disc_in_and_presses_yes(self):
         g = self.cluster().guests[200]
         g.update(status="running", agent=1, agent_down=True)
@@ -1312,6 +1331,34 @@ class GuestDialogsTest(UiCase):
             QTest.qWait(50)
             top = dlg.name.mapTo(body.widget(), QPoint(0, 0)).y() - body.verticalScrollBar().value()
             self.assertGreaterEqual(top, 0)
+
+    def test_the_form_stays_when_the_window_comes_back(self):
+        """Edit opens busy, so no field has the focus when it is ready. The form scrolled down, another window, then
+        back: Qt gives the focus to the first field — the form stays where it was read (the second eye, 01/12: it
+        jumped to the top, even between the press and the release of a click)."""
+        quick = DemoPve.guest_config
+
+        def slow(pve, *a, **k):  # (a real host: the window is shown and active while it still reads, disabled)
+            time.sleep(0.5)
+            return quick(pve, *a, **k)
+
+        with mock.patch.object(widgets, "screen_room", lambda w: 500), mock.patch.object(DemoPve, "guest_config", slow):
+            dlg = guest_dialogs.EditGuestDialog(None, self.client, self.runner, self.guest(102))
+            self.addCleanup(dlg.close)
+            dlg.show()
+            dlg.activateWindow()
+            self.assertTrue(wait_until(lambda: dlg.isEnabled() and dlg.original))
+            self.mouse_up(dlg)
+            bar = dlg.findChild(widgets.ScrollBody).verticalScrollBar()
+            bar.setValue(bar.maximum())
+            other = QDialog()
+            self.addCleanup(other.close)
+            other.show()
+            other.activateWindow()
+            QApplication.processEvents()
+            dlg.activateWindow()
+            QTest.qWait(50)
+            self.assertEqual(bar.value(), bar.maximum())
 
     def test_edit_container(self):
         dlg = guest_dialogs.EditGuestDialog(None, self.client, self.runner, self.guest(102))
