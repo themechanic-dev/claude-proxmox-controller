@@ -4936,6 +4936,59 @@ class SetupDiscTest(unittest.TestCase):
         self.assertIn("VM 334: time is up: the question was never answered", log)
         self.assertIn("VM 334: watching for Setup's product key page all the same", log)
 
+    def _boot_then_key_page(self, key_page_comes: bool, wait: float):
+        """A UEFI VM's (Windows 11) whole first start through answer_boot_prompt: the boot question, Enter, Setup's
+        logo, then (key_page_comes) its product key page — each console opened since sees the screen as it is now."""
+        prompt, logo = screen_of("boot-prompt.png"), screen_of("boot-logo.png")
+        field, link, ready = (screen_of(n) for n in ("setup-product-key.png", "setup-product-key-link.png",
+                                                      "setup-getting-ready.png"))
+        now, pressed, servers = [prompt], [], []
+
+        def show(srv, screen_):
+            now[0] = screen_
+            srv.show(screen_)
+
+        def flow(srv, keysym):
+            name = {0xFF09: "tab", 0xFF0D: "enter"}.get(keysym)
+            pressed.append(name)
+            if name == "enter" and srv.image == prompt[2]:
+                show(srv, logo)
+                if key_page_comes:  # Setup's key page a little later
+                    threading.Timer(2.0, lambda: show(srv, field)).start()
+            elif name == "tab" and srv.image == field[2]:
+                show(srv, link)
+            elif name == "enter" and srv.image == link[2]:
+                show(srv, ready)
+
+        class Pve:
+            def open_vnc(self, node, kind, vmid):
+                mine, theirs = socket.socketpair()
+                servers.append(ScreenVnc(WebSocket(theirs, client=False), "pw", now[0], on_key=flow).start())
+                return WebSocket(mine), "pw"
+
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with mock.patch.object(store, "data_dir", lambda: tmp), \
+                mock.patch.object(setupdisc, "BOOT_PROMPT_WAIT_S", 20), \
+                mock.patch.object(setupdisc, "KEY_PAGE_WAIT_S", wait):
+            answered = setupdisc.answer_boot_prompt(Pve(), "pve", 200)
+        return answered, [p for p in pressed if p], now[0][2], ready[2]
+
+    def test_the_question_answered_then_the_key_page(self):
+        """Windows 11 (UEFI): after Enter at the boot question its Setup's key page comes too — still watched and
+        answered (Tab, Enter) now that the page is also watched when the question never showed (second eye #24)."""
+        answered, pressed, screen_now, ready = self._boot_then_key_page(True, 25)
+        self.assertTrue(answered)
+        self.assertEqual(screen_now, ready)  # Setup went on past the key page
+        self.assertEqual(pressed[-2:], ["tab", "enter"])
+
+    def test_the_question_answered_and_no_key_page_is_answered_all_the_same(self):
+        """The boot question answered, no key page within its wait (an answer file with a key, a slow Setup): the
+        start was answered — True, not "the installer's question was not seen"."""
+        answered, pressed, screen_now, ready = self._boot_then_key_page(False, 3)
+        self.assertTrue(answered)
+        self.assertNotIn("tab", pressed)
+
     def test_enter_when_the_question_shows(self):
         """One console kept open: Enter only while the question is on the screen, then done."""
         logo, prompt = screen_of("boot-logo.png"), screen_of("boot-prompt.png")
