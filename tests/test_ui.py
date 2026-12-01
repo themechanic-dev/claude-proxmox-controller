@@ -2299,6 +2299,30 @@ class VmDialogTest(UiCase):
             QApplication.processEvents()
             self.assertTrue(in_sight(dlg.vmid))
 
+            # but a click on a tick half shown at the edge does not move the form under the pointer: it ticks it (the
+            # second eye, 01/12: the form jumped, the release fell beside it, the click was lost)
+            bar = body.verticalScrollBar()
+            bar.setValue(dlg.onboot.mapTo(inner, QPoint(0, 0)).y() - body.viewport().height() + 8)  # 8 px of it show
+            QApplication.processEvents()
+            before, ticked = bar.value(), dlg.onboot.isChecked()
+            where = dlg.onboot.mapTo(dlg, QPoint(8, 4))
+            QTest.mousePress(dlg.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, where)
+            QTest.mouseRelease(dlg.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, where)
+            QApplication.processEvents()
+            self.assertEqual((bar.value(), dlg.onboot.isChecked()), (before, not ticked))
+
+            # nor does the window coming back to the front move it to its focused field
+            dlg.vmid.setFocus()
+            bar.setValue(bar.maximum())
+            other = QDialog()
+            self.addCleanup(other.close)
+            other.show()
+            other.activateWindow()
+            QApplication.processEvents()
+            dlg.activateWindow()
+            QApplication.processEvents()
+            self.assertEqual(bar.value(), bar.maximum())
+
     def test_at_exactly_the_screens_height_what_comes_later_scrolls(self):
         """A window exactly as tall as its screen allows, and then more comes into its form: a scroll bar shows (the
         second eye, 01/12: 52 px hidden with none)."""

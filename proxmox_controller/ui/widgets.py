@@ -574,11 +574,15 @@ class ScrollBody(QScrollArea):
         self.verticalScrollBar().rangeChanged.connect(self._bar)
         QApplication.instance().focusChanged.connect(self._focused)
 
-    def _focused(self, _old, new) -> None:
-        """A field that takes the focus comes into sight — also from outside the form (Shift+Tab from Create, Tab
-        from the choices above it), which Qt leaves where it is (the second eye, 01/12: a tick changed unseen)."""
-        if new is not None and self.widget() is not None and self.widget().isAncestorOf(new):
-            self.ensureWidgetVisible(new)
+    def _focused(self, old, new) -> None:
+        """A field that takes the focus from the keyboard comes into sight — also from outside the form (Shift+Tab
+        from Create, Tab from the choices above it), which Qt leaves where it is (the second eye, 01/12: a tick changed
+        unseen). Not a click: the form would move under the pointer, and the click be lost (a tick half shown at the
+        edge, 01/12); nor the window coming back to the front: the form stays where it was read."""
+        if (new is None or old is None or self.widget() is None or not self.widget().isAncestorOf(new)
+                or old.window() is not new.window() or QApplication.mouseButtons() != Qt.MouseButton.NoButton):
+            return
+        self.ensureWidgetVisible(new)
 
     def _catch_wheels(self) -> None:
         for field in self.widget().findChildren(QAbstractSpinBox) + self.widget().findChildren(QComboBox):
