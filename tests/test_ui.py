@@ -163,6 +163,14 @@ class UiCase(unittest.TestCase):
         import shiboken6
         self.assertNotIn("parent", shiboken6.dump(QApplication.primaryScreen()))
 
+    @staticmethod
+    def mouse_up(window):
+        """No mouse button down for Qt: a double-click that opened a window in an earlier test (GraphWallTest) leaves
+        one down — and the forms do not bring a field into sight during a click."""
+        if QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            QTest.mouseRelease(window.windowHandle(), QApplication.mouseButtons())
+            QApplication.processEvents()
+
     def assert_fits_a_short_screen(self, dlg, room):
         """The window within the screen (room), its body scrolling, nothing in it squeezed, and its buttons at its
         bottom in sight (01/12: on Windows at 1024×768 New VM's Create lay under the taskbar)."""
@@ -1136,6 +1144,32 @@ class AgentSetupTest(UiCase):
         self.assertTrue(wait_until(lambda: dlg.status.text().startswith("✓"), 10))
         self.assertEqual(self.cluster().guests[201]["agent"], 1)
 
+    def test_the_password_field_comes_into_sight_on_a_short_screen(self):
+        """After Install the app shows the row for sudo's password and gives it the focus: on a short screen it comes
+        into sight, once laid out — also with the user in another window (the second eye, 01/12: half of it hidden)."""
+        self.cluster().guests[201]["agent"] = 1  # (on: straight to the typing, no restart first)
+        self.cluster().guests[201]["agent_down"] = True
+        for away in (False, True):
+            with mock.patch.object(widgets, "screen_room", lambda w: 500):
+                dlg = agent_setup.AgentSetupDialog(None, self.client, self.runner, self.guest(201))
+                self.addCleanup(dlg.close)
+                dlg.show()
+                self.assertTrue(wait_until(lambda: dlg.install_btn.isEnabled()))
+                self.mouse_up(dlg)
+                if away:
+                    other = QDialog()
+                    self.addCleanup(other.close)
+                    other.show()
+                    other.activateWindow()
+                    QApplication.processEvents()
+                dlg.install_btn.click()
+                self.assertTrue(wait_until(lambda: dlg.password.isVisibleTo(dlg), 15))
+                QTest.qWait(50)
+                body, inner = dlg.body, dlg.body.widget()
+                top = dlg.password.mapTo(inner, QPoint(0, 0)).y() - body.verticalScrollBar().value()
+                self.assertGreaterEqual(top, 0, away)
+                self.assertLessEqual(top + dlg.password.height(), body.viewport().height(), away)
+
     def test_windows_puts_the_drivers_disc_in_and_presses_yes(self):
         g = self.cluster().guests[200]
         g.update(status="running", agent=1, agent_down=True)
@@ -1253,6 +1287,31 @@ class GuestDialogsTest(UiCase):
                 self.assert_fits_a_short_screen(dlg, 500)
             dlg.onboot.setChecked(True)  # (New Container: the start-up rows too)
             self.assert_fits_a_short_screen(dlg, 500)
+
+    def test_after_a_refused_save_the_focused_field_is_in_sight(self):
+        """A Save refused on a short screen, the form scrolled down: Qt gives the focus back to the first field when
+        the message closes — it comes into sight, so what is typed next is seen (the second eye, 01/12)."""
+        with mock.patch.object(widgets, "screen_room", lambda w: 500):
+            dlg = guest_dialogs.EditGuestDialog(None, self.client, self.runner, self.guest(102))
+            self.addCleanup(dlg.close)
+            dlg.show()
+            self.assertTrue(wait_until(lambda: dlg.isEnabled() and dlg.original))
+            body = dlg.findChild(widgets.ScrollBody)
+            dlg.activateWindow()
+            self.mouse_up(dlg)
+            dlg.name.setFocus()
+            dlg.name.setText("not a host name!")  # (typed in it, so it had the focus last in the form)
+            QTest.qWait(20)
+            body.verticalScrollBar().setValue(body.verticalScrollBar().maximum())
+            save = dlg.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save)
+            save.setFocus()  # (a click on Save)
+            with mock.patch.object(guest_dialogs, "error", lambda *a: None):  # (the message, closed at once)
+                dlg.save()
+            QApplication.focusWidget().clearFocus()  # (the message took it; when it closes, Qt gives it back …)
+            dlg.name.setFocus()  # (… to the first field)
+            QTest.qWait(50)
+            top = dlg.name.mapTo(body.widget(), QPoint(0, 0)).y() - body.verticalScrollBar().value()
+            self.assertGreaterEqual(top, 0)
 
     def test_edit_container(self):
         dlg = guest_dialogs.EditGuestDialog(None, self.client, self.runner, self.guest(102))
@@ -2281,6 +2340,7 @@ class VmDialogTest(UiCase):
             self.addCleanup(dlg.close)
             dlg.show()
             QApplication.processEvents()
+            self.mouse_up(dlg)
             body, inner = dlg.body, dlg.body.widget()
 
             def in_sight(w):
@@ -2313,6 +2373,7 @@ class VmDialogTest(UiCase):
 
             # nor does the window coming back to the front move it to its focused field
             dlg.vmid.setFocus()
+            QTest.qWait(20)  # (brought into sight, once laid out)
             bar.setValue(bar.maximum())
             other = QDialog()
             self.addCleanup(other.close)

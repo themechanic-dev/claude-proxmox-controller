@@ -575,14 +575,32 @@ class ScrollBody(QScrollArea):
         QApplication.instance().focusChanged.connect(self._focused)
 
     def _focused(self, old, new) -> None:
-        """A field that takes the focus from the keyboard comes into sight — also from outside the form (Shift+Tab
-        from Create, Tab from the choices above it), which Qt leaves where it is (the second eye, 01/12: a tick changed
-        unseen). Not a click: the form would move under the pointer, and the click be lost (a tick half shown at the
-        edge, 01/12); nor the window coming back to the front: the form stays where it was read."""
-        if (new is None or old is None or self.widget() is None or not self.widget().isAncestorOf(new)
-                or old.window() is not new.window() or QApplication.mouseButtons() != Qt.MouseButton.NoButton):
+        """A field of the form that takes the focus comes into sight — also from outside the form (Shift+Tab from
+        Create, Tab from the choices above it, the app's own setFocus, the focus Qt gives back after an error), which
+        Qt leaves where it is (the second eye, 01/12: a tick changed unseen; typing into a field out of sight). Not a
+        click: the form would move under the pointer and the click be lost (a tick half shown at the edge, 01/12); nor
+        the window coming back to the front with the focus where it was: the form stays where it was read."""
+        inner = self.widget()
+        if new is None or inner is None or new.window() is not self.window():
             return
-        self.ensureWidgetVisible(new)
+        last, self._last_focus = getattr(self, "_last_focus", None), new  # (the window's last, in the form or not)
+        if not inner.isAncestorOf(new) or QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            return
+        if (old is None or old.window() is not new.window()) and new is last:
+            return  # the window back at the front, the focus where it was
+        self.show_field(new)
+
+    def show_field(self, field: QWidget) -> None:
+        """Brings a field into sight once the layout has placed it (a row shown just now is not placed yet: the
+        password field of Install Guest Agent stayed half hidden, 01/12)."""
+        def show() -> None:
+            try:
+                inner = self.widget()
+                if inner is not None and inner.isAncestorOf(field) and field.isVisibleTo(inner):
+                    self.ensureWidgetVisible(field)
+            except RuntimeError:  # (the field gone meanwhile)
+                pass
+        QTimer.singleShot(0, self, show)
 
     def _catch_wheels(self) -> None:
         for field in self.widget().findChildren(QAbstractSpinBox) + self.widget().findChildren(QComboBox):

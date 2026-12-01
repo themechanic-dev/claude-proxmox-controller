@@ -99,7 +99,8 @@ class AgentSetupDialog(QDialog):
         lay.addWidget(self.yes_btn)
         self.need = label("", "caption", wrap=True)
         lay.addWidget(self.need)
-        outer.addWidget(ScrollBody(lay), 1)
+        self.body = ScrollBody(lay)
+        outer.addWidget(self.body, 1)
         self.status = label("", "dim", wrap=True)
         outer.addWidget(self.status)
         row = QHBoxLayout()
@@ -287,6 +288,7 @@ class AgentSetupDialog(QDialog):
                 for w in (self.password, self.type_password):
                     w.show()
                 self.password.setFocus()
+                self.body.show_field(self.password)  # (also while the user is in another window: no focus change)
                 self.status.setText("If the console asks for sudo's password, type it above and press Type Password. "
                                     "The installation takes a minute or two (AGENT-SETUP-DONE when it has finished).")
             if self.restart_needed:
