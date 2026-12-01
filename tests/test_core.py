@@ -489,6 +489,15 @@ class StoreTest(unittest.TestCase):
         cfg = store.load_settings()
         self.assertEqual((cfg["hide_stopped"], cfg["refresh_seconds"]), (False, 10))  # wrong types: defaults
 
+    def test_settings_are_a_copy_of_the_defaults(self):
+        """What the app fills into its settings (a window's place, Claude's switches) never goes into the defaults —
+        which a demo opened later starts from (01/12: the demo opened with a size another window had saved)."""
+        for _ in range(2):
+            cfg = store.load_settings()  # (no file yet: the defaults)
+            cfg["geometry"]["main"] = "AAAA"
+            cfg["claude"]["enabled"] = True
+        self.assertEqual((store.SETTINGS_DEFAULTS["geometry"], store.SETTINGS_DEFAULTS["claude"]), ({}, {}))
+
     def test_broken_files_are_ignored(self):
         folder = store.config_dir()
         folder.mkdir(parents=True)

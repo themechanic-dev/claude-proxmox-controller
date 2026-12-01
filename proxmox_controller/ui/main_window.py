@@ -20,7 +20,7 @@ from .host_dialog import HostDialog
 from .host_view import HostView
 from .settings import SettingsDialog
 from .update_window import UpdateDialog, UpdateTab, short_version
-from .widgets import button, card, confirm, dot_icon, error, label
+from .widgets import button, card, confirm, dot_icon, error, label, resize_on_screen
 from .worker import Runner
 
 PING_EVERY_MS = 30_000
@@ -63,7 +63,9 @@ def demo_command() -> tuple[str, list[str]]:
 class MainWindow(QMainWindow):
     def __init__(self, hosts: list[Host], make_client: Callable[[Host], Pve], demo: bool = False):
         super().__init__()
-        self.resize(1060, 760)  # one host, its cards, guests with long names; reopened as it was left after that
+        # one host, its cards, guests with long names; reopened as it was left after that — the first time within
+        # the screen (a 768-high one left its tasks under the taskbar, 01/12)
+        resize_on_screen(self, 1060, 760)
         self.demo = demo
         self.hosts = hosts
         self.make_client = make_client

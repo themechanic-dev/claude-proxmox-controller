@@ -10,6 +10,7 @@ written owner-only (0600) where the OS supports it.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import sys
@@ -236,7 +237,9 @@ def new_host_id() -> str:
 # -- app settings --------------------------------------------------------------------------------
 
 def load_settings() -> dict:
-    cfg = dict(SETTINGS_DEFAULTS)
+    # (a deep copy: a shallow one shared the defaults' own "geometry" and "claude", which the app then filled in —
+    # and a demo opened later in the same run started from them; found 01/12 through a test)
+    cfg = copy.deepcopy(SETTINGS_DEFAULTS)
     data = _read(config_dir() / "settings.json")
     for key, default in SETTINGS_DEFAULTS.items():
         value = data.get(key)

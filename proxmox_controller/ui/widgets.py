@@ -524,6 +524,20 @@ def screen_room(widget: QWidget) -> int:
     return max(SHORTEST, room)
 
 
+def keep_on_screen(window: QWidget, height: int | None = None) -> None:
+    """A shown window that grew past the bottom of its screen goes up, no higher than the screen's top: a dialog opens
+    centred at the height it had before its data came, then grows downwards (the second eye, 01/12: New VM's buttons
+    ended at 803 on a 768-high screen). `height`: the height it is about to have."""
+    if not window.isVisible():
+        return
+    avail = screen_of(window).availableGeometry()
+    frame = window.frameGeometry()
+    bottom = frame.top() + frame.height() - window.height() + (window.height() if height is None else height)
+    over = bottom - (avail.y() + avail.height())
+    if over > 0:
+        window.move(frame.left(), max(avail.y(), frame.top() - over))  # (a window's position is its frame's)
+
+
 def resize_on_screen(window: QWidget, width: int, height: int) -> None:
     """resize(), but never taller than the screen the window opens on (one the user may make smaller)."""
     window.resize(width, min(height, screen_room(window)))
@@ -550,6 +564,7 @@ class ScrollBody(QScrollArea):
         content.setContentsMargins(0, 0, 0, 0)  # (as the layout it was before, inside the dialog's own)
         body.setLayout(content)
         self.setWidget(body)
+        self.width_for = 0  # the width fit_to_width sizes what it holds for
         self._catch_wheels()
         self.verticalScrollBar().rangeChanged.connect(self._bar)
 
@@ -585,18 +600,19 @@ class ScrollBody(QScrollArea):
     def _content(self) -> QLayout:
         return self.widget().layout()
 
-    def hasHeightForWidth(self) -> bool:
-        return True
-
-    def heightForWidth(self, width: int) -> int:
+    def needed(self, width: int) -> int:
+        """How tall all it holds is at `width` (its own, the scroll area's frame included)."""
         lay, m = self._content(), 2 * self.frameWidth()
         if lay.hasHeightForWidth():
             return lay.totalHeightForWidth(width - m) + m
         return lay.totalSizeHint().height() + m
 
+    # Its whole height is only what it would like (sizeHint), at the width fit_to_width gave — never a height that
+    # depends on the width (heightForWidth): Qt on Windows then holds a window at least as tall as that, the
+    # screen or not (measured 01/12 at 1366×768: 676 asked, 764 given).
     def sizeHint(self) -> QSize:
         s, m = self._content().totalSizeHint(), 2 * self.frameWidth()
-        return QSize(s.width() + m, s.height() + m)
+        return QSize(s.width() + m, self.needed(self.width_for) if self.width_for else s.height() + m)
 
     def minimumSizeHint(self) -> QSize:
         return QSize(self._content().totalMinimumSize().width() + 2 * self.frameWidth(), 80)
@@ -607,16 +623,22 @@ def fit_to_width(dialog: QWidget, width: int) -> None:
     wrapped text opened too short and squeezed their form fields over each other (measured: 580 px given,
     648 px needed at 560 px wide). A dialog with a ScrollBody is never made taller than its screen: its body
     scrolls there instead."""
+    QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)  # (measured as it is now, not as it was: 14 px)
     dialog.setMinimumWidth(width)
     lay = dialog.layout()
     bodies = dialog.findChildren(ScrollBody)
-    for body in bodies:
-        body.updateGeometry()  # (what it holds may have changed: the dialog's layout asks it again)
     w = max(width, dialog.width() if dialog.isVisible() else width)
+    for body in bodies:
+        if lay is not None:  # (in the dialog's own layout, as tall as all it holds at the width it will have)
+            m = lay.contentsMargins()
+            body.width_for = w - m.left() - m.right()
+        body.updateGeometry()  # (what it holds may have changed: the dialog's layout asks it again)
     h = lay.heightForWidth(w) if lay is not None and lay.hasHeightForWidth() else dialog.sizeHint().height()
     h = max(h, dialog.sizeHint().height() if lay is None or not lay.hasHeightForWidth() else h)
-    if bodies:
-        h = min(h, screen_room(dialog))
+    if bodies and h > screen_room(dialog):
+        h = screen_room(dialog)  # the body scrolls: wider by its scroll bar, so no field is narrower than elsewhere
+        w = max(w, width + max(body.verticalScrollBar().sizeHint().width() for body in bodies))
+    keep_on_screen(dialog, h)  # (first: a larger minimum grows the window at once, its frame told later)
     dialog.setMinimumHeight(h)
     dialog.resize(w, h)
 

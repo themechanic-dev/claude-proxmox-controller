@@ -15,11 +15,11 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
-    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtCore import QPoint, QSize, Qt
     from PySide6.QtGui import QColor, QIcon
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFrame, QLabel, QStyleOptionViewItem,
-                                   QToolButton)
+    from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFrame, QLabel, QLayout,
+                                   QStyleOptionViewItem, QToolButton)
 except ImportError:  # pragma: no cover - the core tests still run with plain python3
     QApplication = None
 
@@ -174,6 +174,9 @@ class UiCase(unittest.TestCase):
         self.assertGreaterEqual(inner.height(), inner.layout().totalHeightForWidth(inner.width()))  # … not squeezed
         self.assertLessEqual(inner.width(), body.viewport().width())  # … nothing cut off at the right
         self.assertEqual(body.focusPolicy(), Qt.FocusPolicy.NoFocus)  # (the fields take the focus, as before)
+        # the height Qt allows the window, as Qt on Windows reckons it (QWidgetWindow → closestAcceptableSize: a
+        # height-for-width layout's whole height as the least — 01/12, 676 asked, 764 given at 1366×768)
+        self.assertLessEqual(QLayout.closestAcceptableSize(dlg, QSize(dlg.width(), room)).height(), room)
         for box in dlg.findChildren(QDialogButtonBox):
             self.assertTrue(box.isVisible())
             self.assertLessEqual(box.mapTo(dlg, QPoint(0, box.height())).y(), dlg.height())
@@ -2172,7 +2175,7 @@ class VmDialogTest(UiCase):
             big.show()
             for profile in ("linux", "win11", "win10"):
                 big.profile.setCurrentIndex(big.profile.findData(profile))
-                self.assertTrue(wait_until(lambda: big.body.height() >= big.body.heightForWidth(big.body.width())))
+                self.assertTrue(wait_until(lambda: big.body.height() >= big.body.needed(big.body.width())))
                 self.assertEqual(big.body.verticalScrollBar().maximum(), 0, profile)
                 self.assertEqual(big.width(), 600, profile)
                 self.assertLessEqual(big.body.widget().width(), big.body.viewport().width(), profile)
@@ -2210,6 +2213,30 @@ class VmDialogTest(UiCase):
         with mock.patch.object(QGuiApplication, "primaryScreen", lambda: None), \
                 mock.patch.object(QGuiApplication, "screenAt", lambda p: None):
             self.assertGreater(widgets.screen_room(dlg), 10_000)  # no screen at all: no cap
+
+    def test_it_stays_on_the_screen_when_it_grows(self):
+        """New VM opens over the main window at the height it has before the host answers, then grows: it must not
+        grow past the screen's bottom (the second eye, 01/12: the buttons ended at 803 on a 768-high screen). The
+        test platform's screen is 800 high; a main window covers it."""
+        from PySide6.QtWidgets import QMainWindow
+        from PySide6.QtCore import QRect
+        avail = QApplication.primaryScreen().availableGeometry()
+        main = QMainWindow()
+        main.setCentralWidget(QFrame())
+        main.setGeometry(QRect(avail.x(), avail.y(), avail.width(), avail.height()))
+        main.show()
+        self.addCleanup(main.close)
+        dlg = vm_dialog.CreateVmDialog(main, self.client, self.runner, ["pve"])
+        self.addCleanup(dlg.close)
+        dlg.show()
+        self.assertTrue(wait_until(lambda: dlg.isEnabled() and dlg.iso.count()))
+        dlg.profile.setCurrentIndex(dlg.profile.findData("win11"))  # (taller)
+        dlg.hw_change.click()  # (taller still: past the screen — it scrolls)
+        QApplication.processEvents()
+        for box in dlg.findChildren(QDialogButtonBox):
+            self.assertLessEqual(box.mapToGlobal(QPoint(0, box.height())).y(), avail.y() + avail.height())
+        self.assertLessEqual(dlg.frameGeometry().bottom(), avail.y() + avail.height() - 1)
+        self.assertGreaterEqual(dlg.frameGeometry().top(), avail.y())
 
     def test_the_wheel_scrolls_the_form_not_a_field(self):
         """While the form scrolls, the wheel over a field not being edited scrolls the form and leaves the field's
@@ -2250,11 +2277,11 @@ class VmDialogTest(UiCase):
         self.assertFalse(self.visible(dlg, hw.display) or self.visible(dlg, hw.usb_box))
         self.assertTrue(self.visible(dlg, dlg.hw_summary))
         self.assertEqual(dlg.hw_summary.text(), "SPICE display · USB tablet · Intel HD Audio (ich9) · no USB devices")
-        folded = dlg.layout().totalMinimumHeightForWidth(680)
+        folded = dlg.body.widget().layout().totalMinimumHeightForWidth(680)  # (the form, in its scroll area)
         dlg.hw_change.click()
         self.assertTrue(self.visible(dlg, hw.display) and self.visible(dlg, hw.usb_box))
         self.assertFalse(self.visible(dlg, dlg.hw_summary))
-        self.assertGreater(dlg.layout().totalMinimumHeightForWidth(680), folded + 150)
+        self.assertGreater(dlg.body.widget().layout().totalMinimumHeightForWidth(680), folded + 150)
         self.assertEqual((hw.display.currentData(), hw.sound.currentData(), hw.output.currentData()),
                          ("qxl", "ich9-intel-hda", "spice"))  # his choice: SPICE and sound by default
         items = self.usb_items(hw)
@@ -4748,6 +4775,16 @@ class MainWindowTest(UiCase):
                 self.assertTrue(SettingsDialog(win).login.isChecked())  # read back from the entry itself
                 dlg.login.setChecked(False)
                 self.assertFalse(autostart.is_enabled())
+            finally:
+                win.close()
+
+    def test_first_size_within_a_short_screen(self):
+        """The first time (no size kept yet) the window opens within the screen: 1060 × 760 left its tasks under the
+        taskbar of a 768-high screen (01/12, Windows at 1366×768)."""
+        with mock.patch.object(store, "save_settings"), mock.patch.object(widgets, "screen_room", lambda w: 700):
+            win = MainWindow([], DemoPve, demo=True)
+            try:
+                self.assertEqual((win.width(), win.height()), (1060, 700))
             finally:
                 win.close()
 
