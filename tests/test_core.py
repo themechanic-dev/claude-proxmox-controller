@@ -4218,14 +4218,17 @@ class WinSetupTest(unittest.TestCase):
         return None
 
     def test_no_key_in_the_answer_file_windows_10_neither(self):
-        # 28/11: Windows 10 22H2's Setup stopped at "Windows cannot read the <ProductKey> setting" (the setting
-        # without a key, which Windows 11 takes) — and the user wants no key in it (24/10), not even Microsoft's
-        # generic one: for Windows 10 the setting is left out, and Setup's product key page is answered on screen
-        for edition, kept in (("Windows 10 Pro", False), ("Windows 10 Home", False), ("Windows 11 Pro", True)):
+        # The user wants no key in it (24/10), not even Microsoft's generic one: Setup's product key page comes, and
+        # is answered on screen. Windows 11 takes the setting without a <Key>; Windows 10 22H2's Setup stopped at
+        # "Windows cannot read the <ProductKey> setting" with that (28/11) and with no setting at all (the live test
+        # of 01/12, VM 334) — it took an empty <Key> with the page always shown (measured that day)
+        for edition, key, ui in (("Windows 10 Pro", "", "Always"), ("Windows 10 Home", "", "Always"),
+                                 ("Windows 11 Pro", None, "OnError")):
             text, root = self.xml(edition=edition)
             setup = self.component(root, "windowsPE", "Microsoft-Windows-Setup")
-            self.assertIsNone(setup.find("u:UserData/u:ProductKey/u:Key", self.NS))
-            self.assertEqual(setup.find("u:UserData/u:ProductKey", self.NS) is not None, kept, edition)
+            element = setup.find("u:UserData/u:ProductKey/u:Key", self.NS)
+            self.assertEqual(None if element is None else (element.text or ""), key, edition)
+            self.assertEqual(setup.find("u:UserData/u:ProductKey/u:WillShowUI", self.NS).text, ui, edition)
             self.assertEqual(setup.find("u:UserData/u:AcceptEula", self.NS).text, "true")
             self.assertNotRegex(text, r"[0-9A-Z]{5}-[0-9A-Z]{5}-[0-9A-Z]{5}-[0-9A-Z]{5}-[0-9A-Z]{5}")
 
@@ -4864,6 +4867,13 @@ class SetupDiscTest(unittest.TestCase):
             self.assertFalse(setupdisc.product_key_page(*screen_of(name)), name)
         self.assertEqual(setupdisc.product_key_keys(*screen_of("setup-product-key.png")), ("tab",))
         self.assertEqual(setupdisc.product_key_keys(*screen_of("setup-product-key-link.png")), ("enter",))
+        # Windows 10 22H2's "Activate Windows" (the live test of 01/12): known too, and answered with Alt+I — a Tab
+        # there went to the on-screen keyboard's button, and Enter opened the keyboard (still the key page)
+        for name in ("setup10-product-key.png", "setup10-product-key-keyboard.png"):
+            self.assertTrue(setupdisc.product_key_page(*screen_of(name)), name)
+            self.assertEqual(setupdisc.product_key_keys(*screen_of(name)), ("alt+i",), name)
+        for name in ("setup10-language.png", "setup10-installing.png"):
+            self.assertFalse(setupdisc.product_key_page(*screen_of(name)), name)
         field, link, ready = (screen_of(n) for n in ("setup-product-key.png", "setup-product-key-link.png",
                                                       "setup-getting-ready.png"))
         pressed, lost = [], [True]  # the first Tab is lost: the page must look again, not press on blind
@@ -4892,6 +4902,39 @@ class SetupDiscTest(unittest.TestCase):
                                              again_after=0.3, settle=1))
         self.assertEqual(pressed, ["tab", "tab", "enter"])  # never a blind second Tab after the focus moved
         self.assertEqual(servers[0].image, ready[2])
+
+    def test_a_bios_vm_without_the_question_has_its_key_page_answered(self):
+        """Windows 10 boots BIOS, and with an empty disk its DVD starts without "Press any key"; its Setup then waited
+        at the product key page for someone (the live test of 01/12: the app watched for the question only, 5 minutes,
+        then stopped). The page is watched all the same, answered with Alt+I, and that counts as answered."""
+        key, ready = screen_of("setup10-product-key.png"), screen_of("setup10-installing.png")
+        pressed = []
+
+        def setup(srv, keysym):
+            pressed.append(keysym)
+            if keysym == ord("i") and srv.image == key[2]:
+                srv.show(ready)
+
+        class Pve:
+            opened = 0
+
+            def open_vnc(self, node, kind, vmid):
+                Pve.opened += 1
+                mine, theirs = socket.socketpair()
+                ScreenVnc(WebSocket(theirs, client=False), "pw", key, on_key=setup).start()
+                return WebSocket(mine), "pw"
+
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with mock.patch.object(store, "data_dir", lambda: tmp), \
+                mock.patch.object(setupdisc, "BOOT_PROMPT_WAIT_S", 1.5), \
+                mock.patch.object(setupdisc, "KEY_PAGE_WAIT_S", 20):
+            self.assertTrue(setupdisc.answer_boot_prompt(Pve(), "pve", 334))
+        self.assertEqual(pressed[-2:], [0xFFE9, ord("i")])  # Alt held, then I
+        self.assertNotIn(0xFF09, pressed)  # never a Tab (it went to the on-screen keyboard)
+        log = (tmp / "boot-prompt.log").read_text(encoding="utf-8")
+        self.assertIn("VM 334: time is up: the question was never answered", log)
+        self.assertIn("VM 334: watching for Setup's product key page all the same", log)
 
     def test_enter_when_the_question_shows(self):
         """One console kept open: Enter only while the question is on the screen, then done."""

@@ -170,11 +170,12 @@ def first_logon_commands(*, remote_desktop: bool, dark: bool, guest_tools: bool)
 def product_key(edition: str) -> str:
     """The answer file's <ProductKey>, never with a key — the user's choice (24/10: "Όχι κλειδί", not even Microsoft's
     generic one): Setup then shows its product key page, and the app answers it with "I don't have a product key"
-    (setupdisc.product_key_keys). Windows 11 takes the setting without a key; Windows 10's Setup refuses it ("Windows
-    cannot read the <ProductKey> setting from the unattend answer file", 28/11, 22H2), so for it the setting is left
-    out — the same page comes."""
+    (setupdisc.product_key_keys). Windows 11 takes the setting without a key. Windows 10 22H2's Setup stops at
+    "Windows cannot read the <ProductKey> setting from the unattend answer file" both with that (28/11) and with no
+    setting at all (the live test of 01/12, VM 334); it takes an empty <Key> with the page always shown (measured the
+    same day): still no key, and the same page comes."""
     if edition.strip().lower().startswith("windows 10"):
-        return ""
+        return "<ProductKey><Key></Key><WillShowUI>Always</WillShowUI></ProductKey>"
     return "<ProductKey><WillShowUI>OnError</WillShowUI></ProductKey>"
 
 

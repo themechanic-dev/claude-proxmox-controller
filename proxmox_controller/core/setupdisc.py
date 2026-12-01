@@ -272,8 +272,9 @@ def answer_boot_prompt(pve: Pve, node: str, vmid: int, timeout: float | None = N
     """Presses Enter at Windows' boot question of a VM that has just been started from its installer disc, the
     moment it shows; if it was missed, through the firmware's Boot Manager (screen.answer_prompt). Then answers
     Setup's product key page, which an answer file without a key does not skip. True when the boot question was
-    answered. What it saw goes to boot-prompt.log in the app's data folder, each line with the VM's number: added to
-    (two VMs may be watched at once — a Bulk Start), and begun again once it passes LOG_MAX bytes."""
+    answered, or the key page was (a BIOS VM with an empty disk boots the DVD without the question). What it saw goes to
+    boot-prompt.log in the app's data folder, each line with the VM's number: added to (two VMs may be watched at once —
+    a Bulk Start), and begun again once it passes LOG_MAX bytes."""
     path = store.data_dir() / "boot-prompt.log"
     measured: list[dict] = [{}]
     try:
@@ -300,11 +301,14 @@ def answer_boot_prompt(pve: Pve, node: str, vmid: int, timeout: float | None = N
         answered = screen.answer_prompt(open_console, judge, ("enter",),
                                         BOOT_PROMPT_WAIT_S if timeout is None else timeout, top=BELOW_BAND,
                                         missed=boot_prompt_missed, recovery=BOOT_MANAGER_STEPS, log=log)
-        if answered:  # then Setup's product key page, answered as the user would: "I don't have a product key"
-            log("watching for Setup's product key page")
-            screen.answer_prompt(open_console, product_key_page, product_key_keys, KEY_PAGE_WAIT_S, refresh=1.0,
-                                 top=KEY_PAGE_ROWS, first_after=1.5, again_after=1.0, settle=8.0, log=log)
-        return answered
+        # then Setup's product key page, answered as the user would: "I don't have a product key" — also when the
+        # question never showed: a BIOS VM (Windows 10) whose disk is empty boots the DVD without asking, and its
+        # Setup waited at that page for someone (the live test of 01/12)
+        log("watching for Setup's product key page" + ("" if answered else " all the same"))
+        keyed = screen.answer_prompt(open_console, product_key_page, product_key_keys,
+                                     KEY_PAGE_WAIT_S if timeout is None else timeout, refresh=1.0,
+                                     top=KEY_PAGE_ROWS, first_after=1.5, again_after=1.0, settle=8.0, log=log)
+        return bool(answered or keyed)
     finally:
         if out is not None:
             out.close()
@@ -364,17 +368,23 @@ def is_setup_disc(volid: str) -> bool:
     return bool(re.search(rf"[:/]{PREFIX}\d+-[0-9a-f]+\.iso$", volid))
 
 
-KEY_PAGE_ROWS = 0.45  # the part of the screen watched for Setup's product key page (its dialog's top and the field)
+KEY_PAGE_ROWS = 0.56  # the part of the screen watched for Setup's product key page (its dialog's top and the field)
+# Where the key field is in Setup's white dialog, from its top-left: rows below its top, columns from its left.
+KEY_FIELDS = {
+    "11": ((140, 185), (42, 392)),  # Windows 11 25H2's Setup, "Product key" (24/10, 1280 × 800)
+    # Windows 10 22H2's "Activate Windows" (01/12, 1024 × 768): the field 240–481, its keyboard button after it
+    "10": ((225, 270), (50, 280)),
+}
 
 
-def product_key_page(w: int, h: int, bgra: bytes) -> bool:
-    """Whether the screen shows Windows Setup's "Product key" page, which Setup shows even with an answer file when it
-    names no key (measured on Windows 11 25H2, 24/10; the user wants no key in it, not even Microsoft's generic one).
-    Known by its place, not its words (they follow the ISO's language): the white dialog on Setup's purple and, in
+def _key_page_layout(w: int, h: int, bgra: bytes) -> str | None:
+    """Which of Setup's product key pages the screen shows — "11" or "10" (KEY_FIELDS) — or None.
+    Known by their place, not their words (they follow the ISO's language): the white dialog on Setup's purple and, in
     it, the one-line field the key goes in — its top and bottom border, two rows across the field's width about 20
-    rows apart. Only the top KEY_PAGE_ROWS of the screen are looked at."""
+    rows apart; on Windows 10 also the keyboard button's two sides beside it. Only the top KEY_PAGE_ROWS of the screen
+    are looked at."""
     if w < 800 or h < 600 or len(bgra) < w * h * 4:
-        return False
+        return None
 
     def at(x: int, y: int) -> tuple[int, int, int]:
         i = (y * w + x) * 4
@@ -382,29 +392,47 @@ def product_key_page(w: int, h: int, bgra: bytes) -> bool:
 
     r, g, b = at(8, int(h * 0.3))  # beside the dialog: Setup's purple
     if not (r < 60 and g < 30 and 60 <= b <= 120):
-        return False
+        return None
     limit = int(h * KEY_PAGE_ROWS)
     # the dialog's body: white for rows on end (its frame has a white edge of one row above the title bar)
     top = next((y for y in range(int(h * 0.05), limit) if all(min(at(w // 2, y + k)) >= 0xF0 for k in range(6))),
                None)
     if top is None:
-        return False
+        return None
     left = next((x for x in range(0, w // 2) if min(at(x, top + 60)) >= 0xF0), None)
     if left is None:
-        return False
-    x0, x1 = left + 42, left + 392
-    if x1 >= w:
-        return False
-    span = len(range(x0, x1, 2))
-    borders = [y for y in range(top + 140, min(top + 185, limit))
-               if sum(1 for x in range(x0, x1, 2) if min(at(x, y)) < 0xF0) >= 0.95 * span]
-    return len(borders) >= 2 and 15 <= borders[-1] - borders[0] <= 25
+        return None
+    for layout, ((y0, y1), (dx0, dx1)) in KEY_FIELDS.items():
+        x0, x1 = left + dx0, left + dx1
+        if x1 + 60 >= w:
+            continue
+        span = len(range(x0, x1, 2))
+        borders = [y for y in range(top + y0, min(top + y1, limit))
+                   if sum(1 for x in range(x0, x1, 2) if min(at(x, y)) < 0xF0) >= 0.95 * span]
+        if not (len(borders) >= 2 and 15 <= borders[-1] - borders[0] <= 25):
+            continue
+        if layout == "10":  # the keyboard button: dark at both its sides, half way down the field
+            middle = (borders[0] + borders[-1]) // 2
+            if not all(min(at(x, middle)) < 0xC0 for x in (left + 289, left + 339)):
+                continue
+        return layout
+    return None
+
+
+def product_key_page(w: int, h: int, bgra: bytes) -> bool:
+    """Whether the screen shows Windows Setup's product key page, which Setup shows even with an answer file when it
+    names no key (Windows 11 25H2, 24/10; Windows 10 22H2, 01/12 — the user wants no key in it, not even Microsoft's
+    generic one)."""
+    return _key_page_layout(w, h, bgra) is not None
 
 
 def product_key_keys(w: int, h: int, bgra: bytes) -> tuple:
-    """On the product key page: Tab while the key field has the focus (its bottom border blue), then Enter on what
-    has it next — "I don't have a product key" (the border grey). Looking first, each time: a Tab pressed again blind
-    would move on to "Privacy statement"."""
+    """On the product key page, "I don't have a product key". Windows 11: Tab while the key field has the focus (its
+    bottom border blue), then Enter on what has it next (the border grey) — looking first, each time: a Tab pressed
+    again blind would move on to "Privacy statement". Windows 10: Alt+I, the link's own letter — a Tab there goes to
+    the on-screen keyboard's button, and Enter opened the keyboard (the live test of 01/12)."""
+    if _key_page_layout(w, h, bgra) == "10":
+        return ("alt+i",)
     limit = int(h * KEY_PAGE_ROWS)
 
     def at(x: int, y: int) -> tuple[int, int, int]:

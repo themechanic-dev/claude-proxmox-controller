@@ -2122,7 +2122,7 @@ class SetupDiscViewTest(UiCase):
         watched = []
         with mock.patch.object(setupdisc, "answer_boot_prompt", lambda pve, node, vmid: watched.append(vmid) or True):
             view._after_new_vm(done)
-            self.assertTrue(wait_until(lambda: any("Enter pressed" in n for n in self.notes)))
+            self.assertTrue(wait_until(lambda: any("the installer was answered" in n for n in self.notes)))
         self.assertIn("Created VM 201 (win)", self.notes)
         self.assertEqual(watched, [201])
         with mock.patch.object(setupdisc, "answer_boot_prompt", lambda pve, node, vmid: False):
@@ -2211,15 +2211,15 @@ class SetupDiscViewTest(UiCase):
                 self.cluster().guests[vmid].update(status="running", uptime=20)
             self.cluster().guests[162].update(status="running")  # (the pretend host's uptime: 2 hours)
             refreshed(view)
-            self.assertTrue(wait_until(lambda: any("VM 161: Enter pressed" in n for n in self.notes)))
-            self.assertTrue(wait_until(lambda: any("VM 164: Enter pressed" in n for n in self.notes)))
+            self.assertTrue(wait_until(lambda: any("VM 161: the installer was answered" in n for n in self.notes)))
+            self.assertTrue(wait_until(lambda: any("VM 164: the installer was answered" in n for n in self.notes)))
             self.assertTrue(wait_until(lambda: any("VM 162 was started a while ago" in n for n in self.notes)))
             self.assertTrue(wait_until(lambda: not view.first_checks))
             self.assertFalse(discs[-1]["booted"])  # not read: nothing marked, nothing sent …
             self.assertNotIn(165, watched)
             unreadable.clear()
             refreshed(view)  # … and the next look answers it; the others are not watched twice
-            self.assertTrue(wait_until(lambda: any("VM 165: Enter pressed" in n for n in self.notes)))
+            self.assertTrue(wait_until(lambda: any("VM 165: the installer was answered" in n for n in self.notes)))
             self.assertTrue(wait_until(lambda: not view.first_checks and not view.inflight))
         self.assertEqual(sorted(watched), [161, 164, 165])
         self.assertTrue(all(isinstance(c, setupdisc.OnlyIfHeld) and c.vmid == v for c, v in zip(clients, watched)))

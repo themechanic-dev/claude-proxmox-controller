@@ -1175,7 +1175,7 @@ class HostView(QWidget):
                 self.notify(f"VM {vmid} no longer holds the setup disc it was made with: the app sends nothing more to it")
                 return
             if answered and err is None:
-                self.notify(f"VM {vmid}: Enter pressed at the installer's question — Windows Setup runs by itself now"
+                self.notify(f"VM {vmid}: the installer was answered — Windows Setup runs by itself now"
                             if windows else f"VM {vmid}: yes typed at the installer's question — Ubuntu installs "
                             "itself now")
                 return
