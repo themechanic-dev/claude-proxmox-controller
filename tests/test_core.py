@@ -1896,11 +1896,14 @@ class ConnectorToolsTest(unittest.TestCase):
         kept[0]["booted"] = False
         bulk = connector_tools.TOOLS["bulk_power"]
         args = connector_tools.check(bulk, dict(host="demo-pve", vmids=[vmid], action="start", reason="r"))
-        with mock.patch.object(setupdisc, "answer_boot_prompt", lambda pve, node, v: watched.append(v)):
+        clients = []
+        with mock.patch.object(setupdisc, "answer_boot_prompt",
+                               lambda pve, node, v: (clients.append(pve), watched.append(v))):
             out = bulk.run(self.first_start_ctx(discs), args)
             for t in [t for t in threading.enumerate() if t.name.startswith("boot-prompt-")]:
                 t.join(5)
         self.assertEqual(watched, [vmid, vmid])
+        self.assertEqual([c.disc["volid"] for c in clients], [kept[0]["volid"]])  # guarded by the held disc
         self.assertIn(str(vmid), out[0]["installer_questions"])
         self.assertEqual((old["booted"], kept[0]["booted"]), (False, True))
         # and when the VM's config cannot be read, nothing is sent (the host's page looks again later)
@@ -4688,7 +4691,11 @@ class SetupDiscTest(unittest.TestCase):
 
             def open_vnc(self, *a):
                 self.opened += 1
+                if self.console is not None:
+                    raise self.console
                 raise OSError("no console in this test")
+
+            console = None
 
         slow = PveError("got timeout", status=500)
         gone = PveError("Configuration file 'nodes/pve/qemu-server/190.conf' does not exist", status=500)
@@ -4699,6 +4706,17 @@ class SetupDiscTest(unittest.TestCase):
             with self.assertRaises(err):
                 setupdisc.OnlyIfHeld(host, "pve", 190, disc).open_vnc("pve", "qemu", 190)
             self.assertEqual(host.opened, 0)
+        # the console's own request: a slow host → opened again; a refusal (no right, another certificate) → ends
+        refused = PveError("Permission check failed (/vms/190, VM.Console)", status=403)
+        for console, err in ((T_pve.ConnectionFailed("no answer"), OSError), (refused, PveError)):
+            host = Host([held])
+            host.console = console
+            with self.assertRaises(err) as caught:
+                setupdisc.OnlyIfHeld(host, "pve", 190, disc).open_vnc("pve", "qemu", 190)
+            self.assertNotIsInstance(caught.exception, setupdisc.NotHeld)
+        with self.assertRaises(PveError) as caught:  # (a refused config read is not "slow": it ends the watch)
+            setupdisc.OnlyIfHeld(Host([refused]), "pve", 190, disc).open_vnc("pve", "qemu", 190)
+        self.assertNotIsInstance(caught.exception, OSError)
         # end to end: answer_boot_prompt with a VM that does not hold the disc stops at once, nothing opened
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -4706,6 +4724,12 @@ class SetupDiscTest(unittest.TestCase):
         with mock.patch.object(store, "data_dir", lambda: tmp), self.assertRaises(setupdisc.NotHeld):
             setupdisc.answer_boot_prompt(setupdisc.OnlyIfHeld(host, "pve", 190, disc), "pve", 190, timeout=5)
         self.assertEqual(host.opened, 0)
+        # … and through answer_prompt's reconnect: the console dropped, its number given to another VM meanwhile —
+        # the guard checks again before opening it again, and nothing more is opened
+        host = Host([held, {"ide3": "none,media=cdrom"}])
+        with mock.patch.object(store, "data_dir", lambda: tmp), self.assertRaises(setupdisc.NotHeld):
+            setupdisc.answer_boot_prompt(setupdisc.OnlyIfHeld(host, "pve", 190, disc), "pve", 190, timeout=5)
+        self.assertEqual(host.opened, 1)
         # answer_first_question: not held → False, nothing asked of the screen; a slow config read once → read again
         seen = []
         with mock.patch.object(setupdisc, "answer_boot_prompt", lambda p, node, vmid: seen.append(p) or True):

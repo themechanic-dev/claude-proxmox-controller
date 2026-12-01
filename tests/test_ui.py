@@ -1675,6 +1675,18 @@ class SetupDiscViewTest(UiCase):
         with mock.patch.object(setupdisc, "answer_boot_prompt", lambda pve, node, vmid: False):
             view._after_new_vm(done)
             self.assertTrue(wait_until(lambda: any("was not seen" in n for n in self.notes)))
+        # the New VM window's own watch is guarded by its disc too, and says so when the VM no longer holds it
+        disc = setupdisc.entry("", "pve", 201, "local:iso/pvc-setup-201-abcdef.iso", "ide3", True, kind="windows")
+        clients = []
+
+        def not_held(client, node, vmid):
+            clients.append(client)
+            raise setupdisc.NotHeld("VM 201 no longer holds its setup disc")
+
+        with mock.patch.object(setupdisc, "answer_boot_prompt", not_held):
+            view._after_new_vm(types.SimpleNamespace(**vars(done), made_disc=disc))
+            self.assertTrue(wait_until(lambda: any("no longer holds the setup disc" in n for n in self.notes)))
+        self.assertEqual((type(clients[0]).__name__, clients[0].disc["volid"]), ("OnlyIfHeld", disc["volid"]))
         view.remember_setup_disc({"node": "pve", "vmid": 201, "volid": "local:iso/x.iso"})
         self.assertEqual(view.prefs["setup_discs"][0]["host"], "demo-pve")
         old = setupdisc.entry("demo-pve", "pve", 202, "local:iso/pvc-setup-202-0ld0ld.iso", "ide3", True,
@@ -1758,6 +1770,7 @@ class SetupDiscViewTest(UiCase):
             self.assertTrue(wait_until(lambda: not view.first_checks and not view.inflight))
         self.assertEqual(sorted(watched), [161, 164, 165])
         self.assertTrue(all(isinstance(c, setupdisc.OnlyIfHeld) and c.vmid == v for c, v in zip(clients, watched)))
+        self.assertEqual({c.disc["volid"] for c in clients if c.vmid == 164}, {discs[4]["volid"]})  # the held one
         self.assertEqual([d["booted"] for d in discs], [True] * 6)
         self.assertFalse([n for n in self.notes if "VM 163" in n])  # not its disc: no key, no word
         self.assertTrue(self.saved_prefs)

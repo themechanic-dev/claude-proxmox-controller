@@ -15,7 +15,7 @@ import time
 
 from . import autoinstall, screen, store
 from .isofs import make_iso
-from .pve import Pve, PveError
+from .pve import CertificateMismatch, ConnectionFailed, Pve, PveError
 
 PREFIX = "pvc-setup-"
 SLOTS = ("ide3", "ide1", "ide0", "sata5", "sata4", "sata3")  # CD drives a new VM may take: the first one free
@@ -132,6 +132,14 @@ def _gone(e: PveError) -> bool:
     return e.status == 404 or "does not exist" in str(e)
 
 
+def _transient(e: PveError) -> bool:
+    """A host slow or away for a moment (tried again), not a refusal: a token without the right (401/403) or a
+    certificate that is not the confirmed one end the watch."""
+    if isinstance(e, CertificateMismatch) or e.status in (401, 403) or _gone(e):
+        return False
+    return isinstance(e, ConnectionFailed) or e.status == 0 or e.status >= 500
+
+
 class OnlyIfHeld:
     """A client for a watch on a VM that installs itself: its console opens only while the VM still holds the disc —
     a watch lasts minutes, and the number may be given to another VM meanwhile (second eye, 01/12). Not held, or the
@@ -149,11 +157,18 @@ class OnlyIfHeld:
             held = self.holds()
         except PveError as e:
             if _gone(e):
-                raise NotHeld(f"VM {self.vmid} is gone: nothing is sent to it.") from e
-            raise OSError(f"VM {self.vmid}'s config could not be read ({e})") from e
+                raise NotHeld(f"VM {self.vmid} is gone: nothing more is sent to it.") from e
+            if _transient(e):
+                raise OSError(f"VM {self.vmid}'s config could not be read ({e})") from e
+            raise
         if not held:
-            raise NotHeld(f"VM {self.vmid} no longer holds its setup disc: nothing is sent to it.")
-        return self.pve.open_vnc(*args, **kwargs)
+            raise NotHeld(f"VM {self.vmid} no longer holds its setup disc: nothing more is sent to it.")
+        try:
+            return self.pve.open_vnc(*args, **kwargs)
+        except PveError as e:  # (the console's own request: the same — a slow host is tried again, the disc first)
+            if _transient(e):
+                raise OSError(f"VM {self.vmid}'s console could not be opened ({e})") from e
+            raise
 
     def __getattr__(self, name):
         return getattr(self.pve, name)
@@ -191,7 +206,7 @@ def answer_first_question(pve: Pve, node: str, vmid: int, kind: str, poll: float
                 return False
             break
         except PveError as e:
-            if _gone(e) or time.monotonic() > end:
+            if not _transient(e) or time.monotonic() > end:
                 return False
             time.sleep(poll)
     if kind == "windows":

@@ -1173,7 +1173,7 @@ class HostView(QWidget):
 
         def done(answered, err):
             if isinstance(err, setupdisc.NotHeld):
-                self.notify(f"VM {vmid} no longer holds the setup disc it was made with: nothing was sent to it")
+                self.notify(f"VM {vmid} no longer holds the setup disc it was made with: the app sends nothing more to it")
                 return
             if answered and err is None:
                 self.notify(f"VM {vmid}: Enter pressed at the installer's question — Windows Setup runs by itself now"
