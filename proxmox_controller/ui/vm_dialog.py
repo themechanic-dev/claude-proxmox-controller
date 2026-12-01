@@ -16,7 +16,8 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDia
 from ..core import autoinstall, cloudseed, cloudvm, setupdisc, staticnet, timezones, ubuntu_releases, winsetup
 from ..core.pve import Pve, PveError, q, upload_name
 from ..core.vmspec import (NO_WINDOWS_10, PROFILES, VIRTIO_AS_SYSTEM, VMNAME, WINDOWS,  # noqa: F401 (tests too)
-                           is_virtio_disc, is_windows_10, iso_name_from_url, looks_like_windows, vm_params)
+                           is_server_iso, is_virtio_disc, is_windows_10, iso_name_from_url, looks_like_windows,
+                           vm_params)
 from .startup_fields import StartupFields
 from .vm_hardware import HardwareFields
 from .widgets import FlowLayout, ScrollBody, button, confirm, error, fit_to_width, gib, label
@@ -876,6 +877,8 @@ class CreateVmDialog(_Busy, QDialog):
                 return problem
             if not self.edition.currentText().strip():
                 return "Choose the Windows edition (as its installer lists it)."
+            if is_server_iso(self.iso.currentData() or "") and not winsetup.is_server(self.edition.currentText()):
+                return winsetup.SERVER_ISO_EDITION + "."
             lang = self.language.currentText().strip()
             if lang not in winsetup.LANGUAGES and not re.fullmatch(r"[a-z]{2,3}-[A-Z]{2}", lang):
                 return "The language: a code such as en-US or el-GR."
@@ -986,7 +989,8 @@ class CreateVmDialog(_Busy, QDialog):
         start = params.pop("start")
         virtio, agent = bool(self.virtio.currentData()), self.agent.isChecked()
         settings = {"user": self.user.text(), "password": self.password.text(),
-                    "computer": winsetup.computer_name(name), "edition": self.edition.currentText().strip(),
+                    "computer": winsetup.computer_name(name),
+                    "edition": winsetup.image_name(self.edition.currentText().strip(), self.iso.currentData() or ""),
                     "language": self.language.currentText().strip(),
                     "virtio": virtio, "remote_desktop": self.rdp.isChecked(), "dark": self.dark.isChecked(),
                     "guest_tools": agent}

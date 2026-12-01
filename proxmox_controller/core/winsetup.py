@@ -67,6 +67,21 @@ def is_server(edition: str) -> bool:
     return "server" in edition.lower()
 
 
+SERVER_ISO_EDITION = ("That ISO is Windows Server: choose a Windows Server edition, such as Windows Server 2025 "
+                      "Standard (Desktop Experience)")
+
+
+def image_name(edition: str, iso: str) -> str:
+    """The edition as Setup names its image on this ISO. Microsoft's free evaluation ISOs (SERVER_EVAL_….iso,
+    …CLIENTENTERPRISEEVAL….iso) put "Evaluation" after the edition — "Windows Server 2022 Standard Evaluation (Desktop
+    Experience)" — and Setup stops at its list of images when the answer file names none of them (live test 01/12,
+    VM 337): the app adds it."""
+    if "eval" not in iso.rsplit("/", 1)[-1].lower() or "evaluation" in edition.lower():
+        return edition
+    base, paren, rest = edition.partition(" (")
+    return f"{base} Evaluation{paren}{rest}"
+
+
 def driver_folder(edition: str) -> str:
     """The VirtIO disc's folder for this Windows (vioscsi\\w11\\amd64…)."""
     e = edition.lower()

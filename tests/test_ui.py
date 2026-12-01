@@ -2596,6 +2596,41 @@ class VmDialogTest(UiCase):
         self.assertTrue(wait_until(lambda: dlg.isEnabled()))
         self.assertEqual(dlg.iso.currentData(), e10)
 
+    def test_windows_server_from_microsofts_evaluation_iso(self):
+        """Microsoft's free Windows Server 2022 ISO, SERVER_EVAL_x64FRE_en-us.iso, has no "win" in its name: chosen
+        while the OS was Linux, Windows 11 picked then — and on a reload — it stays (it was moved to Windows 11's ISO,
+        unsaid). With a Windows 11 edition Create says to choose a Server one; the answer file names the evaluation
+        image ("… Evaluation (Desktop Experience)": Setup stopped at its list of images without it, 01/12, VM 337)."""
+        srv, w11 = "local:iso/SERVER_EVAL_x64FRE_en-us.iso", "local:iso/Win11_25H2_English_x64.iso"
+        self.client()
+        self.cluster().isos += [srv, w11, "local:iso/virtio-win.iso"]
+        dlg = self.dialog()
+        target = dlg.iso.findData(srv)
+        for _ in range(dlg.iso.count()):  # as the user picks it: the arrow keys on the list
+            if dlg.iso.currentIndex() == target:
+                break
+            QTest.keyClick(dlg.iso, Qt.Key.Key_Down if dlg.iso.currentIndex() < target else Qt.Key.Key_Up)
+        self.assertEqual(dlg.iso.currentData(), srv)
+        dlg.profile.setCurrentIndex(dlg.profile.findData("win11"))
+        self.assertEqual(dlg.iso.currentData(), srv)
+        dlg.load()  # a reload (a node change)
+        self.assertTrue(wait_until(lambda: dlg.isEnabled()))
+        self.assertEqual(dlg.iso.currentData(), srv)
+        dlg.name.setText("srv")
+        dlg.user.setText("nikos")
+        dlg.password.setText("Srv-Pw-1")
+        dlg.password2.setText("Srv-Pw-1")
+        self.assertEqual(dlg.edition.currentText(), "Windows 11 Pro")
+        dlg.create()
+        self.assertEqual(self.errors[-1][1], vm_dialog.winsetup.SERVER_ISO_EDITION + ".")
+        dlg.edition.setCurrentText("Windows Server 2022 Standard (Desktop Experience)")
+        dlg.create()
+        self.assertTrue(wait_until(lambda: dlg.result() == dlg.DialogCode.Accepted))
+        disc = self.cluster().guests[103]["cfg"]["ide3"].split(",")[0]
+        xml = test_core_read_iso(self.cluster().files[disc.split("/")[1]])["autounattend.xml"].decode()
+        self.assertIn("<Value>Windows Server 2022 Standard Evaluation (Desktop Experience)</Value>", xml)
+        self.assertEqual(self.cluster().guests[103]["cfg"]["ide2"], srv + ",media=cdrom")
+
     def test_ready_made_ubuntu(self):
         kept = []
         dlg = vm_dialog.CreateVmDialog(None, self.client, self.runner, ["pve"], remember=kept.append)

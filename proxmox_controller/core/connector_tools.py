@@ -23,8 +23,8 @@ from . import (autoinstall, claude_access, claude_policy, cloudseed, cloudvm, gu
 from .cloudvm import CLOUD_URL, USERNAME
 from .details import read_details
 from .pve import Host, Pve, PveError, backup_kind, backup_name
-from .vmspec import (NO_WINDOWS_10, PROFILES, VIRTIO_AS_SYSTEM, VMNAME, WINDOWS, is_virtio_disc, is_windows_10,
-                     iso_name_from_url, vm_params)
+from .vmspec import (NO_WINDOWS_10, PROFILES, VIRTIO_AS_SYSTEM, VMNAME, WINDOWS, is_server_iso, is_virtio_disc,
+                     is_windows_10, iso_name_from_url, vm_params)
 
 WAIT_S = 60          # a request waits this long for its Proxmox task; longer ones are followed with task_log
 LOG_LINES = 200      # the most lines task_log returns at a time
@@ -973,6 +973,8 @@ def _windows_setup(a: dict) -> dict | None:
     edition = a.get("edition") or winsetup.DEFAULT_EDITION
     if is_windows_10(a["iso"]) or is_windows_10(edition):
         raise ToolError(NO_WINDOWS_10 + " — or leave out windows_user and install it by hand.")
+    if is_server_iso(a["iso"]) and not winsetup.is_server(edition):
+        raise ToolError(winsetup.SERVER_ISO_EDITION + ".")
     rdp = bool(a.get("remote_desktop"))
     problem = winsetup.check_user(a["windows_user"], "password", rdp, edition)  # (the user types the real one)
     if problem:
@@ -980,7 +982,8 @@ def _windows_setup(a: dict) -> dict | None:
     language = a.get("language") or winsetup.language_of_iso(a["iso"])
     if language not in winsetup.LANGUAGES and not re.fullmatch(r"[a-z]{2,3}-[A-Z]{2}", language):
         raise ToolError("language: a code such as en-US or el-GR.")
-    return {"user": a["windows_user"], "edition": edition, "language": language, "remote_desktop": rdp,
+    return {"user": a["windows_user"], "edition": winsetup.image_name(edition, a["iso"]), "language": language,
+            "remote_desktop": rdp,
             "dark": bool(a.get("dark_theme")), "virtio": bool(a.get("virtio_iso")),
             "guest_tools": a.get("guest_agent", True)}
 
@@ -2341,7 +2344,9 @@ def _tools() -> list[Tool]:
               "start_at_boot": {"type": "boolean"}, "start": {"type": "boolean"}, "node": {"type": "string"},
               "windows_user": {"type": "string", "description": "Windows installs itself with this user (an "
                                "administrator); the user types its password."},
-              "edition": {"type": "string", "description": "As the installer lists it. Default: Windows 11 Pro. "
+              "edition": {"type": "string", "description": "As the installer lists it. Default: Windows 11 Pro; a "
+                          "Windows Server ISO needs a Server edition (such as Windows Server 2025 Standard (Desktop "
+                          "Experience)), and on Microsoft's evaluation ISOs the app adds their 'Evaluation' itself. "
                           "Remote Desktop needs Pro, Education, Enterprise or Server."},
               "language": {"type": "string", "description": "Such as en-US or el-GR. Default: from the ISO's name, "
                            "else en-US. The keyboard is English (US)."},

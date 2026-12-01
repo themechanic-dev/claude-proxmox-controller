@@ -60,11 +60,21 @@ def is_virtio_disc(volid: str) -> bool:
     return "virtio" in volid.rsplit("/", 1)[-1].lower()
 
 
+MICROSOFT_ISO = re.compile(r"(?:x64|x86|arm64)fre", re.IGNORECASE)  # its own names: …SERVER_EVAL_x64FRE_en-us.iso
+
+
 def looks_like_windows(volid: str) -> bool:
-    """An ISO whose name says Windows (Win11_25H2_English_x64.iso, windows-server-2025.iso…) — Windows 10's too where
-    Microsoft's own name has no "win" in it (19045.2006…CLIENTENTERPRISEEVAL….iso: is_windows_10)."""
+    """An ISO whose name says Windows (Win11_25H2_English_x64.iso, windows-server-2025.iso…) — or is Microsoft's own
+    name of one, with no "win" in it: its build flavour (SERVER_EVAL_x64FRE_en-us.iso, the free Windows Server 2022,
+    live test 01/12), or a Windows 10 build number (19045.2006…CLIENTENTERPRISEEVAL….iso: is_windows_10)."""
     name = volid.rsplit("/", 1)[-1].lower()
-    return ("win" in name or is_windows_10(volid)) and not is_virtio_disc(volid)
+    return ("win" in name or bool(MICROSOFT_ISO.search(name)) or is_windows_10(volid)) and not is_virtio_disc(volid)
+
+
+def is_server_iso(volid: str) -> bool:
+    """A Windows ISO whose name says Server (SERVER_EVAL_x64FRE_en-us.iso, en-us_windows_server_2022_….iso) — not
+    Ubuntu's live-server one."""
+    return looks_like_windows(volid) and "server" in volid.rsplit("/", 1)[-1].lower()
 
 
 def is_windows_10(text: str) -> bool:

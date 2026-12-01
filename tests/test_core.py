@@ -1835,6 +1835,29 @@ class ConnectorToolsTest(unittest.TestCase):
                 self.run_with("create_vm", secret="pw", **a)
             self.assertIn(words, str(caught.exception))
 
+    def test_windows_server_from_microsofts_evaluation_iso(self):
+        """01/12, VM 337: Microsoft's free Windows Server 2022 ISO names its images "… Standard Evaluation (Desktop
+        Experience)", and with the list's "Windows Server 2022 Standard (Desktop Experience)" Setup stopped at its list
+        of images. The app adds "Evaluation" on an evaluation ISO; on a Server ISO a Windows 11 edition is refused."""
+        iso, virtio = "local:iso/SERVER_EVAL_x64FRE_en-us.iso", "local:iso/virtio-win.iso"
+        self.cluster.isos += [iso, virtio]
+        args = dict(host="demo-pve", name="srv", iso=iso, profile="win11", virtio_iso=virtio, windows_user="nikos",
+                    start=False, reason="r")
+        with self.assertRaises(connector_tools.ToolError) as caught:  # the default edition, Windows 11 Pro
+            self.run_with("create_vm", secret="Srv-Pass-77", **args)
+        self.assertEqual(str(caught.exception), winsetup.SERVER_ISO_EDITION + ".")
+        out, _ = self.run_with("create_vm", secret="Srv-Pass-77",
+                               **{**args, "edition": "Windows Server 2022 Standard (Desktop Experience)"})
+        self.assertEqual(out["windows"]["edition"], "Windows Server 2022 Standard Evaluation (Desktop Experience)")
+        disc = self.pve.guest_config("pve", "qemu", out["vmid"])["ide3"].split(",")[0]
+        _, files = read_iso(self.cluster.files[disc.split("/")[1]], joliet=True)
+        xml = files["autounattend.xml"].decode()
+        self.assertIn("<Key>/IMAGE/NAME</Key><Value>Windows Server 2022 Standard Evaluation (Desktop Experience)"
+                      "</Value>", xml)
+        self.assertIn("\\vioscsi\\2k22\\amd64</Path>", xml)  # Server 2022's drivers on the VirtIO disc
+        self.assertIn("<AdministratorPassword>", xml)  # (Server's Administrator gets the same password)
+        self.assertNotIn("Srv-Pass-77", xml)
+
     def first_start_ctx(self, discs):
         """A context whose app keeps `discs` (the settings' setup_discs) — the first starts the connector asks it."""
         ctx = self.ctx()
@@ -4342,6 +4365,35 @@ class WinSetupTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             winsetup.answer_file(user="user", password="", computer="x", edition="Windows 11 Pro",
                                  remote_desktop=True)
+
+    def test_microsofts_evaluation_isos(self):
+        """Microsoft's evaluation ISOs (the free Windows Server ones; Windows 11 Enterprise's) name each image with
+        "Evaluation" after the edition, and Setup stops at its list of images when the answer file names none of them
+        (live test 01/12, VM 337): image_name adds it there, and only there. Microsoft's own ISO names count as Windows
+        ones (the free Server 2022's has no "win" in it), and a Server one is known from Ubuntu's live-server."""
+        s22 = "local:iso/SERVER_EVAL_x64FRE_en-us.iso"
+        s25 = "local:iso/26100.1742.240906-0331.ge_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso"
+        ent = ("local:iso/22631.2428.231001-0608.23H2_NI_RELEASE_SVC_REFRESH_CLIENTENTERPRISEEVAL_OEMRET_"
+               "x64FRE_en-us.iso")
+        retail = "local:iso/en-us_windows_server_2022_updated_x64_dvd_4a1c2f2c.iso"
+        for edition, iso, name in (
+                ("Windows Server 2022 Standard (Desktop Experience)", s22,
+                 "Windows Server 2022 Standard Evaluation (Desktop Experience)"),
+                ("Windows Server 2025 Standard (Desktop Experience)", s25,
+                 "Windows Server 2025 Standard Evaluation (Desktop Experience)"),
+                ("Windows Server 2022 Datacenter", s22, "Windows Server 2022 Datacenter Evaluation"),
+                ("Windows Server 2022 Standard Evaluation (Desktop Experience)", s22,
+                 "Windows Server 2022 Standard Evaluation (Desktop Experience)"),  # (typed already: kept)
+                ("Windows 11 Enterprise", ent, "Windows 11 Enterprise Evaluation"),
+                ("Windows 11 Pro", "local:iso/Win11_25H2_English_x64.iso", "Windows 11 Pro"),
+                ("Windows Server 2022 Standard (Desktop Experience)", retail,
+                 "Windows Server 2022 Standard (Desktop Experience)")):
+            self.assertEqual(winsetup.image_name(edition, iso), name, iso)
+        for volid, windows, server in ((s22, True, True), (s25, True, True), (retail, True, True), (ent, True, False),
+                                       ("local:iso/Win11_25H2_English_x64.iso", True, False),
+                                       ("local:iso/ubuntu-24.04.1-live-server-amd64.iso", False, False),
+                                       ("local:iso/virtio-win-0.1.285.iso", False, False)):
+            self.assertEqual((vmspec.looks_like_windows(volid), vmspec.is_server_iso(volid)), (windows, server), volid)
 
     def test_names(self):
         for volid, lang in (("local:iso/Win11_25H2_English_x64.iso", "en-US"),
