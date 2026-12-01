@@ -539,17 +539,23 @@ class CreateVmDialog(_Busy, QDialog):
         installed by hand stays (second eye #25: a reload put Windows 11 in its place, unsaid), and so does a Windows
         one the user chose (#26: chosen while the OS was still Linux, then Windows 11 picked): the hint and Create then
         say that Windows 10 cannot install itself, rather than another ISO taking its place unsaid. One that is no
-        Windows ISO (an Ubuntu one, chosen for Linux) still makes way for a Windows ISO, as since 24/10."""
-        def fits(volid: str) -> bool:
-            return looks_like_windows(volid) and not is_windows_10(volid)
+        Windows ISO (an Ubuntu one, chosen for Linux) still makes way for a Windows ISO, as since 24/10. The app's own
+        pick suits the edition (second eye #30): a Server ISO only for a Server edition — Create refuses Windows 11 Pro
+        on one — and an evaluation ISO last (its images are "… Evaluation": no Windows 11 Pro on Enterprise's)."""
+        edition = self.edition.currentText()
+
+        def rank(volid: str) -> tuple | None:  # the smaller the better; None: not one to install from here
+            if not looks_like_windows(volid) or is_windows_10(volid):
+                return None
+            return is_server_iso(volid) != winsetup.is_server(edition), "eval" in volid.rsplit("/", 1)[-1].lower()
 
         current = self.iso.currentData() or ""
-        if fits(current) or (looks_like_windows(current) and (current == self.iso_chosen
-                                                               or not self.unattended.isChecked())):
+        if looks_like_windows(current) and (current == self.iso_chosen or not self.unattended.isChecked()):
             return
-        found = next((n for n in range(self.iso.count()) if fits(self.iso.itemData(n) or "")), -1)
-        if found >= 0:
-            self.iso.setCurrentIndex(found)
+        ranks = [rank(self.iso.itemData(n) or "") for n in range(self.iso.count())]
+        best = min((r for r in ranks if r is not None), default=None)
+        if best is not None and rank(current) != best:
+            self.iso.setCurrentIndex(ranks.index(best))
 
     def _iso_changed(self) -> None:
         if self.iso.currentData():

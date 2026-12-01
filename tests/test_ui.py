@@ -1,6 +1,7 @@
 """The windows and dialogs, driven without a screen (Qt's offscreen platform) against the demo cluster.
 Questions and warnings that would wait for a click are replaced by recorders. Needs PySide6 (.venv)."""
 
+import itertools
 import json
 import os
 import sys
@@ -2606,11 +2607,13 @@ class VmDialogTest(UiCase):
         self.cluster().isos += [srv, w11, "local:iso/virtio-win.iso"]
         dlg = self.dialog()
         target = dlg.iso.findData(srv)
+        if dlg.iso.currentIndex() == target:  # (the list's start, placed by the app: the user moves off it and back)
+            QTest.keyClick(dlg.iso, Qt.Key.Key_Down)
         for _ in range(dlg.iso.count()):  # as the user picks it: the arrow keys on the list
             if dlg.iso.currentIndex() == target:
                 break
             QTest.keyClick(dlg.iso, Qt.Key.Key_Down if dlg.iso.currentIndex() < target else Qt.Key.Key_Up)
-        self.assertEqual(dlg.iso.currentData(), srv)
+        self.assertEqual((dlg.iso.currentData(), dlg.iso_chosen), (srv, srv))
         dlg.profile.setCurrentIndex(dlg.profile.findData("win11"))
         self.assertEqual(dlg.iso.currentData(), srv)
         dlg.load()  # a reload (a node change)
@@ -2630,6 +2633,37 @@ class VmDialogTest(UiCase):
         xml = test_core_read_iso(self.cluster().files[disc.split("/")[1]])["autounattend.xml"].decode()
         self.assertIn("<Value>Windows Server 2022 Standard Evaluation (Desktop Experience)</Value>", xml)
         self.assertEqual(self.cluster().guests[103]["cfg"]["ide2"], srv + ",media=cdrom")
+
+    def test_the_apps_own_pick_suits_the_edition(self):
+        """Second eye #30: with Microsoft's evaluation ISOs on the host (they sort before Win11_…), Windows 11 picked
+        moved the ISO to the Server one — which Create then refused with Windows 11 Pro — or to Windows 11
+        Enterprise's, whose answer file named "Windows 11 Pro Evaluation" (Setup stops at its list). The app's own
+        pick is a Windows 11 ISO; with only a Server ISO there, that one, for a Server edition."""
+        s25 = "local:iso/26100.1742.240906-0331.ge_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso"
+        ent = ("local:iso/22631.2428.231001-0608.23H2_NI_RELEASE_SVC_REFRESH_CLIENTENTERPRISEEVAL_OEMRET_"
+               "x64FRE_en-us.iso")
+        s22, w11 = "local:iso/SERVER_EVAL_x64FRE_en-us.iso", "local:iso/Win11_25H2_English_x64.iso"
+        ubuntu, retail = "local:iso/ubuntu-24.04.1-live-server-amd64.iso", "local:iso/en-us_windows_server_2022_x64.iso"
+        self.client()
+        dlg = self.dialog()  # one window, its list read again for each host's ISOs
+        dlg.name.setText("w")
+        dlg.user.setText("nikos")
+        dlg.password.setText("Pw-1")
+        dlg.password2.setText("Pw-1")
+        for (isos, want), start in itertools.product(
+                (([s22, w11], w11), ([s25, w11], w11), ([ent, w11], w11), ([retail, w11], w11),
+                 ([s25, ent, s22, w11], w11), ([s22], s22)), (ubuntu, "")):
+            self.cluster().isos[:] = [ubuntu, *isos]
+            dlg.profile.setCurrentIndex(dlg.profile.findData("linux"))
+            dlg.load()
+            self.assertTrue(wait_until(lambda: dlg.isEnabled()))
+            dlg.iso.setCurrentIndex(max(dlg.iso.findData(start), 0))  # placed by the app: Ubuntu, or the list's start
+            dlg.profile.setCurrentIndex(dlg.profile.findData("win11"))
+            self.assertEqual(dlg.iso.currentData(), want, isos)
+            dlg.load()  # a reload: it stays
+            self.assertTrue(wait_until(lambda: dlg.isEnabled()))
+            self.assertEqual(dlg.iso.currentData(), want, isos)
+            self.assertEqual(dlg.check(), "" if want == w11 else vm_dialog.winsetup.SERVER_ISO_EDITION + ".", isos)
 
     def test_ready_made_ubuntu(self):
         kept = []
