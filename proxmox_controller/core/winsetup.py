@@ -121,20 +121,17 @@ def _locale(lang: str, pe: bool, region: str = "") -> str:
             f"      <UILanguage>{lang}</UILanguage>\n      <UserLocale>{formats}</UserLocale>\n")
 
 
-def _disks(uefi: bool) -> tuple[str, int]:
-    """The partitions of disk 0 (wiped: it is the new VM's empty disk) and the one Windows goes on."""
-    if uefi:  # GPT: EFI system, Microsoft reserved, Windows
-        parts = [("EFI", 260, "FAT32", "System", ""), ("MSR", 16, "", "", ""), ("Primary", 0, "NTFS", "Windows", "C")]
-    else:  # MBR: system reserved (active), Windows
-        parts = [("Primary", 500, "NTFS", "System", ""), ("Primary", 0, "NTFS", "Windows", "C")]
+def _disks() -> tuple[str, int]:
+    """The partitions of disk 0 (wiped: it is the new VM's empty disk; UEFI, as every Windows VM the app sets up: GPT)
+    and the one Windows goes on."""
+    parts = [("EFI", 260, "FAT32", "System", ""), ("MSR", 16, "", "", ""), ("Primary", 0, "NTFS", "Windows", "C")]
     create, modify = "", ""
     for n, (kind, size, fmt, label, letter) in enumerate(parts, 1):
         extent = "<Extend>true</Extend>" if not size else f"<Size>{size}</Size>"
         create += (f'            <CreatePartition wcm:action="add"><Order>{n}</Order><Type>{kind}</Type>{extent}'
                    "</CreatePartition>\n")
         if fmt:
-            extra = "<Active>true</Active>" if not uefi and n == 1 else ""
-            extra += f"<Letter>{letter}</Letter>" if letter else ""
+            extra = f"<Letter>{letter}</Letter>" if letter else ""
             modify += (f'            <ModifyPartition wcm:action="add"><Order>{len(modify.splitlines()) + 1}</Order>'
                        f"<PartitionID>{n}</PartitionID><Format>{fmt}</Format><Label>{label}</Label>{extra}"
                        "</ModifyPartition>\n")
@@ -170,11 +167,11 @@ def first_logon_commands(*, remote_desktop: bool, dark: bool, guest_tools: bool)
 PRODUCT_KEY = "<ProductKey><WillShowUI>OnError</WillShowUI></ProductKey>"
 
 
-def answer_file(*, user: str, password: str, computer: str, edition: str, uefi: bool, language: str = DEFAULT_LANGUAGE,
+def answer_file(*, user: str, password: str, computer: str, edition: str, language: str = DEFAULT_LANGUAGE,
                 virtio: bool = True, remote_desktop: bool = False, dark: bool = False,
                 guest_tools: bool = True, time_zone: str = "", region: str = "") -> str:
-    """autounattend.xml for a new VM. `uefi`: the VM boots UEFI (GPT disk) or BIOS (MBR); `virtio`: the VirtIO disc
-    is attached (drivers loaded from it in Setup, and its guest tools installed at the end when `guest_tools`).
+    """autounattend.xml for a new VM (UEFI: a GPT disk). `virtio`: the VirtIO disc is attached (drivers loaded from
+    it in Setup, and its guest tools installed at the end when `guest_tools`).
     `time_zone`: Windows' name of it ("GTB Standard Time") — the app gives this computer's (core/timezones.py); without
     one Windows keeps Pacific time (the first live test showed 10:38 AM at 20:38 in Athens). `region`: the place's
     language and country ("el-GR", from the Proxmox host's zone): the regional formats and a second keyboard."""
@@ -194,7 +191,7 @@ def answer_file(*, user: str, password: str, computer: str, edition: str, uefi: 
                           f"{driver_folder(edition)}\\amd64</Path></PathAndCredentials>\n")
         pe += _component("Microsoft-Windows-PnpCustomizationsWinPE",
                          f"      <DriverPaths>\n{paths}      </DriverPaths>\n")
-    disks, windows_part = _disks(uefi)
+    disks, windows_part = _disks()
     pe += _component("Microsoft-Windows-Setup", disks +
                      "      <ImageInstall>\n        <OSImage>\n          <InstallFrom>\n"
                      '            <MetaData wcm:action="add"><Key>/IMAGE/NAME</Key>'

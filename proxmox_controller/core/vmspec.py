@@ -16,7 +16,11 @@ PROFILES = {
     "other": {"label": "Other", "ostype": "other", "cores": 1, "memory": 1024, "disk": 16},
 }
 WINDOWS = ("win11",)  # Windows 10 is not offered: Microsoft ended it in October 2025 (the user's decision, 01/12)
-WINDOWS_10 = re.compile(r"win(?:dows)?[ _.-]?10(?!\d)", re.IGNORECASE)  # Win10_22H2_….iso, "Windows 10 Pro"
+# Windows 10 by its name: Win10_22H2_….iso, "Windows 10 Pro", a volume-licence SW_DVD9_Win_Pro_10_22H2….ISO — or
+# Microsoft's own build-numbered name of a client ISO, 10240 to 19045 (19045.2006…CLIENTENTERPRISEEVAL….iso; Windows
+# 11 starts at 22000, Server 2022 is 20348)
+WINDOWS_10 = re.compile(r"(?<![a-z])win(?:dows)?[ _.-]?(?:(?:pro|home|ent|enterprise|edu|education|ltsc|iot)[ _.-]?)*"
+                        r"10(?!\d)|^1\d{4}\.\d+\.\d{6}-\d{4}\..*client", re.IGNORECASE)
 NO_WINDOWS_10 = ("Windows 10 cannot install itself here: Microsoft ended it in October 2025. Use a Windows 11 ISO (or "
                  "Server 2022 or newer)")  # (each caller adds how to install it by hand instead)
 # Without a CPU type the API gives QEMU's oldest, kvm64 (Proxmox's own web UI picks this one instead): no SSE4.2 or AVX,

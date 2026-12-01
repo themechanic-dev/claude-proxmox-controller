@@ -2488,6 +2488,7 @@ class VmDialogTest(UiCase):
         self.assertTrue(dlg.unattended.isChecked())
         self.assertEqual(dlg.hint.text(), refused)
         dlg.name.setText("win-10")
+        dlg.user.setText("")  # (no user yet — "user", with no password, would pass Windows' own check)
         dlg.create()  # (before its user and password: no use filling them in for it)
         self.assertEqual(self.errors[-1][1], refused)
         dlg.user.setText("user")
@@ -2555,6 +2556,15 @@ class VmDialogTest(UiCase):
         dlg.load()
         self.assertTrue(wait_until(lambda: dlg.isEnabled()))
         self.assertEqual(dlg.iso.currentData(), "local:iso/Win10_21H2_Greek_x64.iso")
+        dlg.download_iso(vm_dialog.VIRTIO_URL)  # the VirtIO disc downloaded: the ISO chosen stays chosen
+        dlg.download_dialog.download()
+        self.assertTrue(wait_until(lambda: dlg.isEnabled() and dlg.virtio.findData("local:iso/virtio-win.iso") >= 0))
+        self.assertEqual((dlg.iso.currentData(), dlg.iso_chosen), ("local:iso/Win10_21H2_Greek_x64.iso",) * 2)
+        w11b = "local:iso/Win11_24H2_Greek_x64.iso"
+        self.cluster().isos[:] = [w10, w11b]  # another node, without the ISO chosen: the list's start (Win10_…) is
+        dlg.load()                            # the app's placing, which moves on to Windows 11's, whatever was chosen
+        self.assertTrue(wait_until(lambda: dlg.isEnabled()))
+        self.assertEqual(dlg.iso.currentData(), w11b)
 
     def test_ready_made_ubuntu(self):
         kept = []

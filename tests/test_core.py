@@ -2635,6 +2635,14 @@ class WindowsPackagingTest(unittest.TestCase):
         self.assertIn(f"StringStruct('ProductVersion', '{self.build.VERSION}')", text)
         compile(text, "version_info.txt", "eval")  # PyInstaller reads it as a Python expression
 
+    def test_windows_11_only(self):
+        """The setup installs on Windows 11 (build 22000) or later, as the README says: Windows 10 is not supported (the
+        user, 01/12) — and so not tested before a release either."""
+        self.assertIn("\nMinVersion=10.0.22000\n", self.iss.replace("\r\n", "\n"))
+        readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+        self.assertIn("- **Windows 11** — download the setup", readme)
+        self.assertNotIn("Windows 10", readme)
+
     def test_names_agree(self):
         from proxmox_controller import APP_ID, APP_NAME
         from proxmox_controller.core import claude_connect
@@ -4220,7 +4228,7 @@ class WinSetupTest(unittest.TestCase):
     def xml(self, **kw):
         import xml.etree.ElementTree as ET
         args = {"user": "nikos", "password": "S3cret-Pässword", "computer": "win-1", "edition": "Windows 11 Pro",
-                "uefi": True, **kw}
+                **kw}
         text = winsetup.answer_file(**args)
         return text, ET.fromstring(text)
 
@@ -4308,13 +4316,11 @@ class WinSetupTest(unittest.TestCase):
                 raise PveError("403")
         self.assertEqual(timezones.host_zone(Silent(), "pve"), "")  # then this computer's
 
-    def test_bios_server_and_no_virtio(self):
-        text, root = self.xml(uefi=False, virtio=False, edition="Windows Server 2022 Standard (Desktop Experience)")
+    def test_server_and_no_virtio(self):
+        text, root = self.xml(virtio=False, edition="Windows Server 2022 Standard (Desktop Experience)")
         setup = self.component(root, "windowsPE", "Microsoft-Windows-Setup")
-        self.assertEqual([p.find("u:Type", self.NS).text for p in setup.findall(".//u:CreatePartition", self.NS)],
-                         ["Primary", "Primary"])
-        self.assertEqual(setup.find(".//u:ModifyPartition/u:Active", self.NS).text, "true")
-        self.assertEqual(setup.find(".//u:InstallTo/u:PartitionID", self.NS).text, "2")
+        self.assertIsNone(setup.find(".//u:ModifyPartition/u:Active", self.NS))  # GPT: no active partition (MBR's)
+        self.assertEqual(setup.find(".//u:InstallTo/u:PartitionID", self.NS).text, "3")
         self.assertIsNone(self.component(root, "windowsPE", "Microsoft-Windows-PnpCustomizationsWinPE"))
         shell = self.component(root, "oobeSystem", "Microsoft-Windows-Shell-Setup")
         admin = shell.find("u:UserAccounts/u:AdministratorPassword/u:Value", self.NS).text
@@ -4334,7 +4340,7 @@ class WinSetupTest(unittest.TestCase):
                             (("user", "", False, "Windows Server 2025 Standard"), "Administrator")):
             self.assertIn(words, winsetup.check_user(*args))
         with self.assertRaises(ValueError):
-            winsetup.answer_file(user="user", password="", computer="x", edition="Windows 11 Pro", uefi=True,
+            winsetup.answer_file(user="user", password="", computer="x", edition="Windows 11 Pro",
                                  remote_desktop=True)
 
     def test_names(self):
@@ -4355,7 +4361,19 @@ class WinSetupTest(unittest.TestCase):
         for text, ten in (("local:iso/Win10_22H2_English_x64v1.iso", True), ("Windows 10 Pro", True),
                           ("nas:iso/windows-10-ltsc.iso", True), ("local:iso/Win11_25H2_English_x64.iso", False),
                           ("Windows 11 Pro", False), ("Windows Server 2016 Standard", False),
-                          ("local:iso/win100.iso", False), ("local:iso/virtio-win-0.1.285.iso", False)):
+                          ("local:iso/win100.iso", False), ("local:iso/virtio-win-0.1.285.iso", False),
+                          # volume licence and Microsoft's build-numbered names (second eye #27)
+                          ("local:iso/SW_DVD9_Win_Pro_10_22H2.15_64BIT_English_Pro_Ent_EDU_N_MLF_X23-67223.ISO", True),
+                          ("local:iso/SW_DVD9_Win_Pro_11_23H2.8_64BIT_English_Pro_Ent_EDU_N_MLF_X23-67218.ISO", False),
+                          ("local:iso/19045.2006.220908-0225.22h2_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_"
+                           "x64FRE_en-us.iso", True),
+                          ("local:iso/22631.2428.231001-0608.23H2_NI_RELEASE_SVC_REFRESH_CLIENTENTERPRISEEVAL_OEMRET_"
+                           "x64FRE_en-us.iso", False),
+                          ("local:iso/20348.169.210806-2348.fe_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso",
+                           False),
+                          ("local:iso/en-us_windows_10_consumer_editions_version_22h2_x64_dvd_8da72ab3.iso", True),
+                          ("Windows 10 Enterprise LTSC 2021", True), ("local:iso/darwin10.iso", False),
+                          ("local:iso/Win11_24H2_English_x64_10.iso", False)):
             self.assertEqual(vmspec.is_windows_10(text), ten, text)
 
 

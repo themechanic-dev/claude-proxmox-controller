@@ -1061,7 +1061,7 @@ def _create_vm(ctx: Context, a: dict):
         raise ToolError("No password was typed.")
     place = timezones.region(timezones.host_zone(ctx.admin or ctx.pve, node))
     xml = winsetup.answer_file(password=ctx.secret, computer=winsetup.computer_name(p["name"]),
-                               uefi=p.get("bios") == "ovmf", time_zone=place["windows"], region=place["locale"], **win)
+                               time_zone=place["windows"], region=place["locale"], **win)
     vmid, start = p["vmid"], p.pop("start")
     drive = setupdisc.free_slot(p)
     volid = setupdisc.upload(ctx.pve, node, setupdisc.storage_of(a["iso"]), vmid, {winsetup.ANSWER_NAME: xml.encode()},

@@ -32,8 +32,8 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-; Windows 10 1809 or later, as Qt 6 needs
-MinVersion=10.0.17763
+; Windows 11 (build 22000) or later: Windows 10 is not supported (Microsoft ended it in October 2025)
+MinVersion=10.0.22000
 OutputBaseFilename=ProxmoxController-{#AppVersion}-setup
 SetupIconFile=build\app.ico
 UninstallDisplayIcon={app}\{#AppExe}

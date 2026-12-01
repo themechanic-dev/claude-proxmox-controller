@@ -198,7 +198,7 @@ class CreateVmDialog(_Busy, QDialog):
             self.profile.addItem(prof["label"], key)
         self.iso = QComboBox()
         self.iso.currentIndexChanged.connect(lambda *_: self.iso.setToolTip(self.iso.currentText()))
-        self.iso_chosen = ""  # the ISO the user picked, uploaded or downloaded: one the app does not move off
+        self.iso_chosen = ""  # the ISO the user picked, uploaded or downloaded: a Windows one stays (_pick_windows_iso)
         self.iso.activated.connect(lambda *_: setattr(self, "iso_chosen", self.iso.currentData() or ""))
         self.download_btn = button("Download…", tooltip="The host downloads an ISO image from a web address")
         self.download_btn.clicked.connect(self.download_iso)
@@ -535,9 +535,10 @@ class CreateVmDialog(_Busy, QDialog):
         """Windows: the ISO image moves to a Windows ISO on the host, where the one chosen is not one (the VirtIO disc
         was once picked by mistake there, in the user's test of 24/10 — the two lists sit one above the other) — not
         to a Windows 10 one, which sorts first (Win10_… before Win11_…) and cannot install itself. One chosen to be
-        installed by hand stays (second eye #25: a reload put Windows 11 in its place, unsaid), and so does one the user
-        chose (#26: chosen while the OS was still Linux, then Windows 11 picked): the hint and Create then say that
-        Windows 10 cannot install itself, rather than another ISO taking its place unsaid."""
+        installed by hand stays (second eye #25: a reload put Windows 11 in its place, unsaid), and so does a Windows
+        one the user chose (#26: chosen while the OS was still Linux, then Windows 11 picked): the hint and Create then
+        say that Windows 10 cannot install itself, rather than another ISO taking its place unsaid. One that is no
+        Windows ISO (an Ubuntu one, chosen for Linux) still makes way for a Windows ISO, as since 24/10."""
         def fits(volid: str) -> bool:
             return looks_like_windows(volid) and not is_windows_10(volid)
 
@@ -983,7 +984,7 @@ class CreateVmDialog(_Busy, QDialog):
         virtio, agent = bool(self.virtio.currentData()), self.agent.isChecked()
         settings = {"user": self.user.text(), "password": self.password.text(),
                     "computer": winsetup.computer_name(name), "edition": self.edition.currentText().strip(),
-                    "uefi": params.get("bios") == "ovmf", "language": self.language.currentText().strip(),
+                    "language": self.language.currentText().strip(),
                     "virtio": virtio, "remote_desktop": self.rdp.isChecked(), "dark": self.dark.isChecked(),
                     "guest_tools": agent}
         storage = setupdisc.storage_of(self.iso.currentData())
