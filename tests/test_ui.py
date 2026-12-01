@@ -2306,8 +2306,9 @@ class VmDialogTest(UiCase):
         self.addCleanup(dlg.close)
         dlg.show()
         with mock.patch.object(widgets, "screen_room", lambda w: 5000):
-            vm_dialog.fit_to_width(dlg, 600)
-            QApplication.processEvents()
+            for _ in range(2):  # (twice: the first after a short screen's cap may keep a few points — Windows, 01/12)
+                vm_dialog.fit_to_width(dlg, 600)
+                QApplication.processEvents()
         room = dlg.height()  # (all it holds, measured: the screen exactly that tall)
         with mock.patch.object(widgets, "screen_room", lambda w: room):
             vm_dialog.fit_to_width(dlg, 600)
