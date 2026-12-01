@@ -1426,6 +1426,8 @@ class HeadRowTest(UiCase):
                    ["Hide stopped", None, "Backup Jobs…", "New VM…", "New Container…"], False),
         # a short name and a button wider than it: the narrowest the row goes is that button's width
         "short": (8, ["pve", "Online"], ["Shut Down Host…", "Install Guest Agent in this machine…"], True),
+        # a ☰ taller than the title, as the window's own (a 32 px button) is beside a DejaVu title of 27
+        "tall": (8, ["pve", "Online"], ["Shut Down Host…", "Reboot Host…", "Edit…"], True),
     }
 
     def build(self, name: str, head: bool):
@@ -1458,6 +1460,8 @@ class HeadRowTest(UiCase):
         if has_corner:
             corner = QToolButton()
             corner.setText("☰")
+            if name == "tall":
+                corner.setFixedHeight(title.sizeHint().height() + 12)
             row.set_corner(corner) if head else row.addWidget(corner)
             shown.append(corner)
         page.setLayout(row)
@@ -1495,7 +1499,7 @@ class HeadRowTest(UiCase):
             for width in (one_row - 1, one_row - 200, head.minimumSize().width()):
                 head.setGeometry(QRect(x0, y0, width, head.heightForWidth(width)))
                 boxes = [w.geometry() for w in new]
-                lead_bottom = max(b.bottom() for b in boxes[:2])
+                lead_bottom = max(b.bottom() for b in boxes[:2] + ([boxes[-1]] if name != "guests" else []))
                 self.assertGreater(head.rows(), 1, (name, width))
                 for i, b in enumerate(boxes):
                     self.assertTrue(QRect(x0, y0, width, head.heightForWidth(width)).contains(b), (name, width, i))
@@ -1509,6 +1513,8 @@ class HeadRowTest(UiCase):
                     else:
                         lines.append([b])
                 self.assertEqual(head.rows(), 1 + len(lines), (name, width))
+                reading = [b for line in lines for b in sorted(line, key=lambda b: b.left())]
+                self.assertEqual(reading, buttons, (name, width))  # (in their order, row after row)
                 y = lead_bottom + 1
                 for line in lines:  # each row from the left, the row's gap below the one above it
                     self.assertEqual(min(b.left() for b in line), x0, (name, width))
