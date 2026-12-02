@@ -5561,15 +5561,46 @@ class CollectOnThisThreadTest(UiCase):
     def test_the_app_starts_it(self):
         fake = mock.MagicMock()
         fake.exec.return_value = 0
+        order = []  # before any window: the first one may already be in a cycle
         with mock.patch.object(app_module, "QApplication", return_value=fake), \
-                mock.patch.object(app_module, "collect_on_this_thread") as collect, \
-                mock.patch.object(app_module, "MainWindow"), mock.patch.object(app_module, "QGuiApplication"), \
+                mock.patch.object(app_module, "collect_on_this_thread",
+                                  side_effect=lambda app: order.append("collect")) as collect, \
+                mock.patch.object(app_module, "MainWindow",
+                                  side_effect=lambda *a, **k: order.append("window") or mock.MagicMock()), \
+                mock.patch.object(app_module, "QGuiApplication"), \
                 mock.patch.object(app_module.theme, "apply"), \
                 mock.patch.object(app_module.store, "load_settings", return_value={}), \
                 mock.patch.object(app_module.store, "secrets_state", return_value="none"), \
                 mock.patch.object(app_module.store, "load_hosts", return_value=[]):
             self.assertEqual(app_module.main(["proxmox-controller"]), 0)
         collect.assert_called_once_with(fake)
+        self.assertEqual(order, ["collect", "window"])
+
+    def test_old_garbage_every_30_seconds(self):
+        """A cycle that outlived a young collection (a dialog open a while, then closed) is freed only by the full
+        collection — without it, every such window would stay in memory for good. Young ones alone never free it."""
+        from PySide6.QtCore import QObject
+        from proxmox_controller.ui import worker
+        self.assertEqual(worker.GC_FULL_EVERY * worker.GC_TICK_MS, 30_000)  # everything every 30 s
+        parent = QObject()
+        timer = collect_on_this_thread(parent)  # a count of its own, from the first tick: driven by hand here
+        timer.stop()
+
+        class Cycle:
+            pass
+        for period in range(2):  # (every period, not only the first)
+            old = Cycle()
+            old.me = old
+            freed = weakref.ref(old)
+            gc.collect(0)  # it outlives a young collection: one of the old objects now
+            del old
+            for tick in range(worker.GC_FULL_EVERY):
+                self.assertIsNotNone(freed(), (period, tick))
+                for _ in range(gc.get_threshold()[0]):  # a young collection is due at every tick
+                    young = Cycle()
+                    young.me = young
+                timer.timeout.emit()
+            self.assertIsNone(freed(), period)
 
 
 if __name__ == "__main__":

@@ -31,8 +31,10 @@ from proxmox_controller.ui.host_dialog import HostDialog  # noqa: E402
 from proxmox_controller.ui.main_window import MainWindow  # noqa: E402
 from proxmox_controller.ui.settings import SettingsDialog  # noqa: E402
 from proxmox_controller.ui.vm_dialog import CreateVmDialog  # noqa: E402
+from proxmox_controller.ui.worker import collect_on_this_thread  # noqa: E402
 
 app = QApplication([])
+collect_on_this_thread(app)  # as the app: never in a worker thread
 theme.apply(app, dark=not LIGHT)
 os.makedirs(OUT, exist_ok=True)
 win = MainWindow(list(DEMO_HOSTS), DemoPve, demo=True)
