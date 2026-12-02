@@ -1,6 +1,7 @@
 """The windows and dialogs, driven without a screen (Qt's offscreen platform) against the demo cluster.
 Questions and warnings that would wait for a click are replaced by recorders. Needs PySide6 (.venv)."""
 
+import gc
 import itertools
 import json
 import os
@@ -10,6 +11,7 @@ import tempfile
 import time
 import types
 import unittest
+import weakref
 from pathlib import Path
 from unittest import mock
 
@@ -44,9 +46,10 @@ if QApplication is not None:
     from proxmox_controller.ui.host_dialog import HostDialog
     from proxmox_controller.ui.host_view import HostView
     from proxmox_controller.ui.main_window import MainWindow
-    from proxmox_controller.ui.worker import Runner
+    from proxmox_controller.ui.worker import Runner, collect_on_this_thread
 
     APP = QApplication.instance() or QApplication([])
+    GC_TIMER = collect_on_this_thread(APP)  # as app.main: Python's collector only on this thread (02/12)
     theme.apply(APP, dark=True)
 
 
@@ -5519,6 +5522,54 @@ class ChartTest(unittest.TestCase):
             self.assertLessEqual(t[0], lo)
             self.assertGreaterEqual(t[-1], hi)
             self.assertGreaterEqual(len(t), 2)
+
+
+@unittest.skipIf(QApplication is None, "needs PySide6")
+class CollectOnThisThreadTest(UiCase):
+    """Python's cyclic garbage collector runs only on the window's thread. Left to itself it ran in a worker thread
+    (pve_) and freed parts of dialogs there: an access violation on Windows, 02/12 (the CI, 1 run in 2)."""
+
+    def test_never_in_a_worker_thread(self):
+        self.assertFalse(gc.isenabled())  # (as app.main sets it: GC_TIMER above, for every test)
+        starts = []
+
+        def seen(phase, _info):
+            if phase == "start":
+                starts.append(threading.current_thread().name)
+        gc.callbacks.append(seen)
+        self.addCleanup(gc.callbacks.remove, seen)
+
+        class Cycle:
+            pass
+        made = []
+
+        def make():  # a worker making far more cyclic garbage than would start a collection by itself
+            for _ in range(20 * gc.get_threshold()[0]):
+                c = Cycle()
+                c.me = c
+            last = Cycle()
+            last.me = last
+            made.append(weakref.ref(last))
+        done = []
+        self.runner.run(make, lambda _result, error: done.append(error))
+        self.assertTrue(wait_until(lambda: done))
+        self.assertEqual(done, [None])
+        self.assertTrue(wait_until(lambda: made[0]() is None, timeout=5))  # freed: by the timer, on this thread
+        self.assertTrue(starts)
+        self.assertEqual(set(starts), {threading.main_thread().name})
+
+    def test_the_app_starts_it(self):
+        fake = mock.MagicMock()
+        fake.exec.return_value = 0
+        with mock.patch.object(app_module, "QApplication", return_value=fake), \
+                mock.patch.object(app_module, "collect_on_this_thread") as collect, \
+                mock.patch.object(app_module, "MainWindow"), mock.patch.object(app_module, "QGuiApplication"), \
+                mock.patch.object(app_module.theme, "apply"), \
+                mock.patch.object(app_module.store, "load_settings", return_value={}), \
+                mock.patch.object(app_module.store, "secrets_state", return_value="none"), \
+                mock.patch.object(app_module.store, "load_hosts", return_value=[]):
+            self.assertEqual(app_module.main(["proxmox-controller"]), 0)
+        collect.assert_called_once_with(fake)
 
 
 if __name__ == "__main__":

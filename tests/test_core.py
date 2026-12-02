@@ -2636,7 +2636,8 @@ class WindowsPackagingTest(unittest.TestCase):
         self.build = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.build)
         self.iss_bytes = (here / "installer.iss").read_bytes()
-        self.iss = self.iss_bytes.decode("utf-8-sig")
+        # (as Inno reads it: a checkout on Windows may have CRLF line ends — git's autocrlf, as on GitHub's runners)
+        self.iss = self.iss_bytes.decode("utf-8-sig").replace("\r\n", "\n")
         self.spec = (here / "proxmox-controller.spec").read_text(encoding="utf-8")
 
     def test_icon_file(self):
@@ -2661,7 +2662,7 @@ class WindowsPackagingTest(unittest.TestCase):
     def test_windows_11_only(self):
         """The setup installs on Windows 11 (build 22000) or later, as the README says: Windows 10 is not supported (the
         user, 01/12) — and so not tested before a release either."""
-        self.assertIn("\nMinVersion=10.0.22000\n", self.iss.replace("\r\n", "\n"))
+        self.assertIn("\nMinVersion=10.0.22000\n", self.iss)
         readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
         self.assertIn("- **Windows 11** — download the setup", readme)
         self.assertNotIn("Windows 10", readme)

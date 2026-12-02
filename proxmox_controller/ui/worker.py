@@ -4,17 +4,47 @@
 
 The callbacks stay on the GUI thread (the worker only carries a number): a widget must never lose its last reference
 on a worker thread, because Qt would then destroy it there — that crashed the app (measured with the console).
+Nor may Python's cyclic garbage collector free one there: collect_on_this_thread.
 """
 
 from __future__ import annotations
 
+import gc
+import itertools
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 Done = Callable[[Any, Exception | None], None]
 _ALIVE: list["Runner"] = []  # runners are never destroyed by a worker thread finishing its last job
+
+GC_TICK_MS = 1000  # how often the window's thread looks whether a collection is due
+GC_FULL_EVERY = 30  # ticks: everything, old objects too (11–19 ms with the demo open, measured 02/12)
+
+
+def collect_on_this_thread(parent: QObject) -> QTimer:
+    """Python's cyclic garbage collector, run only on this thread — the window's. Left to itself it runs in whichever
+    thread happens to allocate when its count is reached, a worker's too, and a window without a parent that sits in
+    a reference cycle is then destroyed there, outside Qt's thread: memory corrupted, a crash later, anywhere (the
+    Windows test run, 02/12: an access violation; measured: collections in pve_ threads, dialog parts freed there).
+    So the automatic collector is off, and a timer here does its work: the youngest objects once as many were made
+    as would have started it, and everything every GC_FULL_EVERY ticks. Call it once, after the QApplication."""
+    gc.disable()  # (for every thread: collect() still works, here)
+    young = gc.get_threshold()[0] or 700
+    ticks = itertools.count(1)
+
+    def tick() -> None:
+        if next(ticks) % GC_FULL_EVERY == 0:
+            gc.collect()
+        elif gc.get_count()[0] >= young:
+            gc.collect(0)
+
+    timer = QTimer(parent)
+    timer.setObjectName("collect_on_this_thread")
+    timer.timeout.connect(tick)
+    timer.start(GC_TICK_MS)
+    return timer
 
 
 class Runner(QObject):

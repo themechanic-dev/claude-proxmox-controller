@@ -19,6 +19,7 @@ from .core.demo import DEMO_HOSTS, DemoPve
 from .core.pve import Pve
 from .ui import theme
 from .ui.main_window import MainWindow
+from .ui.worker import collect_on_this_thread
 
 ROOT = Path(__file__).resolve().parents[1]
 ICON = ROOT / "data" / "icons" / f"{APP_ID}.svg"
@@ -72,6 +73,7 @@ def main(argv: list[str] | None = None) -> int:
         escape_startup_id()  # before Qt reads it
     set_windows_app_id()  # (before the first window)
     app = QApplication([a for a in argv if a != "--demo"])
+    collect_on_this_thread(app)  # (never in a worker thread: it would free windows there)
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(VERSION)
     app.setDesktopFileName(APP_ID)  # lets GNOME (Wayland) match the window to its launcher and icon
